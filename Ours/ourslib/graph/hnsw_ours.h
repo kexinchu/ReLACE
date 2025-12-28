@@ -325,6 +325,8 @@ public:
     // Pending delete mechanism for expired additional edges (page-based approach)
     std::shared_mutex pending_delete_lock;  // Lock for pending_delete_nodes set (for tracking, not for search)
     std::unordered_set<id_t> pending_delete_nodes;  // Set of pending nodes (for tracking/cleanup)
+    // [node_id = 1] = true
+    // [node_id = 2] 差不到
     std::vector<std::atomic<bool>> marked_pending_nodes;  // Lock-free array: marked_pending_nodes[node_id] = true if pending (for fast search check)
     std::shared_mutex in_serve_edges_lock;  // Lock only for in_serve_edges (less frequently accessed)
     std::unordered_map<id_t, std::unordered_map<id_t, bool> > in_serve_edges;  // in_serve_edges[start_node][end_node] = true (if edge is in-serve)
@@ -635,6 +637,7 @@ public:
 
     auto getNeighbors(id_t u) {
         auto tmp = Graph[u].get_neighbors();
+        // [vector]
         return std::tuple{tmp, GET_SZ((uint8_t*)tmp), GET_NGFIX_CAPACITY((uint8_t*)tmp)-GET_NGFIX_SZ((uint8_t*)tmp) + 1};
     }
 
@@ -1778,6 +1781,7 @@ public:
             UpdateNodeAccessTime(entry_point);
         }
         
+        // ndc += 1
         float dist = getQueryDist(entry_point, query_data);
         q->push(entry_point, dist, is_deleted(entry_point));
         q->set_visited(entry_point);
@@ -2334,10 +2338,12 @@ public:
                         if (is_inserve_edge(node_id, neighbor_id)) {
                             new_ngfix_neighbors.push_back(neighbor_id);
                         }
-                        // deletion rate = 10%
-                        else if (rand() % 10 != 0) { 
+                        // is_inserve_edge[start_node][end_node] = true // bool
+                        // deletion rate = 20% 
+                        else if (rand() % 5 != 0) { 
                             new_ngfix_neighbors.push_back(neighbor_id);
-                        }
+                        } // "过期边"
+                        // node_id [neighbor list]
                         // Otherwise, the edge will be deleted (not added to new_ngfix_neighbors)
                     }
                     

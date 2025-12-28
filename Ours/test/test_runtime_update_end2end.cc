@@ -140,6 +140,13 @@ void TestThread(HNSW_Ours<float>* index,
             try {
                 auto search_start = std::chrono::high_resolution_clock::now();
                 size_t ndc = 0;
+                // for efSearch in [800, 850, 900, 950, 1000] {
+                //    auto results = index->searchKnn(query_data, k, ef_search, ndc); // 256个query
+                //    min, latency, recall, ndc ...
+                //    1:
+                //    1: 
+                //    ...
+                // }
                 auto results = index->searchKnn(query_data, k, ef_search, ndc);
                 auto search_end = std::chrono::high_resolution_clock::now();
                 
@@ -1154,8 +1161,13 @@ int main(int argc, char* argv[]) {
     // Start pending delete mechanism to clean up expired additional edges
     // This prevents graph size from continuously growing 
     std::cout << "\n=== Starting Pending Delete Mechanism ===" << std::endl;
-    size_t epoch_duration_ms = 2000;  // 3 second per epoch
-    size_t page_num = 8;  // Number of pages to select per epoch
+    // latency/ndc 
+    // hardness 
+    // 锁的问题 -> 读的锁问题
+    size_t epoch_duration_ms = 2000;  // 3 second per epoch    // inserve_edge统计周期
+    size_t page_num = 8;  // 8 * 1024; Number of pages to select per epoch
+                          // 8 * 1024 = 8192 随机选择8192个节点
+                          // 算法 vs. 配置
     index->StartPendingDelete(epoch_duration_ms, page_num);
     std::cout << "Pending delete enabled: epoch_duration=" << epoch_duration_ms 
               << "ms, page_num=" << page_num << std::endl;
