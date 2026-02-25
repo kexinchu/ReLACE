@@ -11,7 +11,7 @@ TRAIN_QUERY_PATH="${TRAIN_QUERY_PATH:-/workspace/OOD-ANNS/Ours/data/comparison_1
 TRAIN_GT_PATH="${TRAIN_GT_PATH:-/workspace/OOD-ANNS/Ours/data/comparison_10M/train.gt.8M.bin}"
 ADDITIONAL_VECTOR_PATH="${ADDITIONAL_VECTOR_PATH:-/workspace/RoarGraph/data/t2i-10M/base.additional.10M.fbin}"
 RESULT_DIR="${RESULT_DIR:-./data/runtime_update_test}"
-RESULT_FILE="${RESULT_FILE:-runtime_update_results.csv}"  # Result filename (without path)
+RESULT_FILE="${RESULT_FILE:-runtime_update_results_q1000_i140.csv}"  # Result filename (without path)
 METRIC="${METRIC:-ip_float}"
 K="${K:-100}"
 DURATION_MINUTES="${DURATION_MINUTES:-300}"  # 5 hours = 300 minutes
@@ -42,31 +42,23 @@ echo ""
 echo "=== Running Runtime Update End-to-End Test ==="
 cd /workspace/OOD-ANNS/Ours/build
 
-# Handle absolute vs relative paths
-if [[ "$BASE_INDEX_PATH" = /* ]]; then
-    # Absolute path, use as is
-    INDEX_PATH="$BASE_INDEX_PATH"
-else
-    # Relative path, prepend ../
-    INDEX_PATH="../$BASE_INDEX_PATH"
-fi
-
 nohup ./test/test_runtime_update_end2end \
-    --base_index_path "$INDEX_PATH" \
+    --base_index_path "$BASE_INDEX_PATH" \
     --train_query_path "$TRAIN_QUERY_PATH" \
     --train_gt_path "$TRAIN_GT_PATH" \
     --additional_vector_path "$ADDITIONAL_VECTOR_PATH" \
     --metric "$METRIC" \
     --result_dir "../$RESULT_DIR" \
+    --result_file "$RESULT_FILE" \
     --K "$K" \
     --duration_minutes "$DURATION_MINUTES" \
-    > "../$RESULT_DIR/nohup_new.out" 2>&1 &
+    > "../$RESULT_DIR/nohup_q1000_i140.out" 2>&1 &
 
 TEST_PID=$!
 echo "Test started with PID: $TEST_PID"
-echo "Logs are being written to: $RESULT_DIR/nohup_new.out"
-echo "Results will be saved to: $RESULT_DIR/runtime_update_results_q1000_i140.csv"
+echo "Logs are being written to: $RESULT_DIR/nohup_q1000_i140.out"
+echo "Results will be saved to: $RESULT_DIR/$RESULT_FILE"
 echo ""
-echo "To check progress: tail -f $RESULT_DIR/nohup_new.out"
+echo "To check progress: tail -f $RESULT_DIR/nohup_q1000_i140.out"
 echo "To stop the test: kill $TEST_PID"
 

@@ -39,8 +39,9 @@ class Search_PriorityQueue : public SearchList
     
 public:
     uint32_t L;
-    std::priority_queue<std::pair<float, id_t>, std::vector<std::pair<float, id_t> >, CompareByFirst> top_candidates;
-    std::priority_queue<std::pair<float, id_t>, std::vector<std::pair<float, id_t> >, CompareByFirst> candidate_set;
+    // CompareByFirst: a.first < b.first；大顶堆
+    std::priority_queue<std::pair<float, id_t>, std::vector<std::pair<float, id_t> >, CompareByFirst> top_candidates; // 大顶堆
+    std::priority_queue<std::pair<float, id_t>, std::vector<std::pair<float, id_t> >, CompareByFirst> candidate_set; // 借助 -dist 构建实际上的小顶堆
     std::shared_ptr<VisitedListPool> visited_list_pool;
     VisitedList *vl;
     vl_type *visited_array;
@@ -63,15 +64,15 @@ public:
         flag_consider_candidate = top_candidates.size() < L || get_dist_bound() > dist;
 
         if (flag_consider_candidate) {
-            candidate_set.emplace(-dist, candidate_id);
+            candidate_set.emplace(-dist, candidate_id); // 借助 -distance 实现小顶堆（实际上是距离最小的优先出堆）
             if(!is_delete) {
-                top_candidates.emplace(dist, candidate_id);
+                top_candidates.emplace(dist, candidate_id); // 大顶堆
             }
             bool flag_remove_extra = false;
             flag_remove_extra = top_candidates.size() > L;
             while (flag_remove_extra) {
                 id_t id = top_candidates.top().second;
-                top_candidates.pop();
+                top_candidates.pop(); // 移除大顶堆顶部元素
                 flag_remove_extra = top_candidates.size() > L;
             }
         }

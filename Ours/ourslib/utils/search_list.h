@@ -410,6 +410,7 @@ public:
     VisitedList *vl;
     vl_type *visited_array;
     vl_type visited_array_tag;
+    size_t insert_count;  // Track number of actual insert operations (push calls that succeed)
 
     Search_QuadHeap(uint32_t L, std::shared_ptr<VisitedListPool> visited_list_pool_)
     : top_candidates(L), candidate_set(L) {
@@ -418,6 +419,7 @@ public:
         vl = visited_list_pool_->getFreeVisitedList();
         visited_array = vl->mass;
         visited_array_tag = vl->curV;
+        insert_count = 0;
     }
 
     virtual float get_dist_bound() {
@@ -430,6 +432,7 @@ public:
 
         if (flag_consider_candidate) {
             candidate_set.push({-dist, candidate_id});
+            insert_count++;  // Count actual insert operation
             if(!is_delete) {
                 top_candidates.push({dist, candidate_id});
             }

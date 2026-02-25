@@ -14,6 +14,7 @@
 #include <unordered_set>
 #include <thread>
 #include <chrono>
+#include <array>
 #include "node.h"
 #include "../utils/search_list.h"
 #include "../utils/visited_list.h"
@@ -44,7 +45,8 @@ struct HardnessMetrics {
     bool is_hard;              // Final decision
 };
 
-// Extract features for hardness prediction (same as training)
+// Extract predictor features: Search Budget (efSearch, ndis, nstep, ninsert, nexpand),
+// NN Distance (dclosest, dfurthest, davg, dvar, dp25, dp50, dp75), Distance Dynamics (d_k)
 template<typename T>
 std::vector<float> extractHardnessFeatures(
     const typename HNSW_Ours<T>::LightweightMetrics& metrics,
@@ -54,94 +56,65 @@ std::vector<float> extractHardnessFeatures(
     size_t k) {
     
     std::vector<float> features;
-    const float eps = 1e-6f;
     
-    // Type: Index (3 features)
-    float nstep = (float)metrics.S;
+    // Search Budget
+    float nef = (float)efSearch;
     float ndis = (float)ndc;
-    float ninserts = (float)results.size();
-    features.push_back(nstep);
+    float nstep = (float)metrics.S;
+    float ninsert = (float)metrics.insert_count;
+    float nexpand = (float)metrics.expand_count;
+    features.push_back(nef);
     features.push_back(ndis);
-    features.push_back(ninserts);
+    features.push_back(nstep);
+    features.push_back(ninsert);
+    features.push_back(nexpand);
     
-    // Type: NN Distance (3 features)
-    float firstNN = 0.0f, closestNN = 0.0f, furthestNN = 0.0f;
+    // NN Distance: current top-k quality
+    float dclosest = 0.0f, dfurthest = 0.0f;
     if(!results.empty()) {
-        firstNN = results[0].first;
-        closestNN = results[0].first;
+        dclosest = results[0].first;
         if(results.size() >= k) {
-            furthestNN = results[k-1].first;
+            dfurthest = results[k-1].first;
         } else {
-            furthestNN = results.back().first;
+            dfurthest = results.back().first;
         }
     }
-    features.push_back(firstNN);
-    features.push_back(closestNN);
-    features.push_back(furthestNN);
+    features.push_back(dclosest);
+    features.push_back(dfurthest);
     
-    // Type: NN Stats (5 features)
-    float avg = 0.0f, var = 0.0f, med = 0.0f, perc25 = 0.0f, perc75 = 0.0f;
+    float davg = 0.0f, dvar = 0.0f;
+    float dp25 = 0.0f, dp50 = 0.0f, dp75 = 0.0f;
     if(!results.empty() && results.size() >= k) {
-        // Extract distances for top-k results
         std::vector<float> distances;
         for(size_t i = 0; i < k && i < results.size(); ++i) {
             distances.push_back(results[i].first);
         }
-        
-        // Calculate statistics
         std::sort(distances.begin(), distances.end());
-        
-        // Average
-        for(float d : distances) avg += d;
-        avg /= distances.size();
-        
-        // Variance
+        size_t n = distances.size();
+        for(float d : distances) davg += d;
+        davg /= n;
         for(float d : distances) {
-            float diff = d - avg;
-            var += diff * diff;
+            float diff = d - davg;
+            dvar += diff * diff;
         }
-        var /= distances.size();
-        
-        // Median
-        med = distances[distances.size() / 2];
-        
-        // 25th percentile
-        size_t idx_25 = distances.size() / 4;
-        perc25 = distances[idx_25];
-        
-        // 75th percentile
-        size_t idx_75 = (distances.size() * 3) / 4;
-        perc75 = distances[idx_75];
+        dvar /= n;
+        const int pcts[] = {25, 50, 75};
+        for(int i = 0; i < 3; ++i) {
+            size_t idx = (n * pcts[i]) / 100;
+            if(idx >= n) idx = n - 1;
+            if(i == 0) dp25 = distances[idx];
+            else if(i == 1) dp50 = distances[idx];
+            else dp75 = distances[idx];
+        }
     }
-    features.push_back(avg);
-    features.push_back(var);
-    features.push_back(med);
-    features.push_back(perc25);
-    features.push_back(perc75);
+    features.push_back(davg);
+    features.push_back(dvar);
+    features.push_back(dp25);
+    features.push_back(dp50);
+    features.push_back(dp75);
     
-    // Feature Interactions (important combinations)
-    if(furthestNN > eps) {
-        features.push_back(firstNN / furthestNN);  // firstNN/furthestNN ratio
-    } else {
-        features.push_back(0.0f);
-    }
-    
-    if(avg > eps) {
-        features.push_back(var / avg);  // Coefficient of variation
-    } else {
-        features.push_back(0.0f);
-    }
-    
-    features.push_back(nstep * avg);  // nstep * avg interaction
-    features.push_back(ndis * var);   // ndis * var interaction
-    
-    if(furthestNN > eps) {
-        features.push_back((furthestNN - firstNN) / furthestNN);  // Relative distance range
-    } else {
-        features.push_back(0.0f);
-    }
-    
-    features.push_back(med / (avg + eps));  // med/avg ratio
+    // Distance Dynamics: distance change in last windows
+    features.push_back(metrics.d_k);
     
     return features;
 }
@@ -357,7 +330,7 @@ public:
     struct NodeAccessTimeBuffer {
         std::unordered_map<id_t, std::chrono::steady_clock::time_point> access_times;
         size_t flush_count;
-        static constexpr size_t FLUSH_THRESHOLD = 500;  // OPTIMIZED: Flush every 500 updates (increased from 100 to reduce lock contention)
+        static constexpr size_t FLUSH_THRESHOLD = 500;  // Flush every 500 updates (increased from 100 to reduce lock contention)
     };
     static NodeAccessTimeBuffer* GetAccessTimeBuffer() {
         thread_local static NodeAccessTimeBuffer* buffer = nullptr;
@@ -654,7 +627,7 @@ public:
         return space->dist_func(getData(u), data);
     }
 
-    float getQueryDist(id_t u, T* query_data) {
+    inline float getQueryDist(id_t u, T* query_data) {
         return query_space->dist_func(getData(u), query_data);
     }
 
@@ -669,9 +642,11 @@ public:
         for (auto [dist_to_query, cur_id] : neighbor_candidates) {
             if (return_list.size() >= M) {break;}
             bool good = true;
-
+            // 检查当前候选节点与已选节点的距离
             for (auto [_, exist_id] : return_list) {
                 float curdist = getDist(exist_id, cur_id);
+                // 如果已选节点到候选节点的距离小于候选节点到query的距离
+                // 说明已选节点更优，跳过该候选节点
                 if (curdist < dist_to_query) {
                     good = false;
                     break;
@@ -688,7 +663,8 @@ public:
     // Returns search results for potential reuse (e.g., for NGFixOptimized)
     std::vector<std::pair<float, id_t> > HNSWBottomLayerInsertion(T* data, id_t cur_id, size_t efC) {
         size_t NDC = 0;
-        auto res = searchKnnBaseGraphConstruction(data, efC, efC, NDC);
+        // auto res = searchKnnBaseGraphConstruction(data, efC, efC, NDC);
+        auto res = searchKnn(data, efC, efC, NDC);
         auto neighbors = getNeighborsByHeuristic(res, M);
         
         if(cur_id >= max_elements || cur_id >= node_locks.size()) {
@@ -756,12 +732,12 @@ public:
     void set_deleted(id_t id) {
         (vecdata + id*size_per_element)[0] = true;
     }
-    bool is_deleted(id_t id) {
+    inline bool is_deleted(id_t id) {
         return (vecdata + id*size_per_element)[0];
     }
 
     // Pending delete nodes operations (similar to set_deleted/is_deleted)
-    // OPTIMIZED: Lock-free implementation using atomic array
+    // Lock-free implementation using atomic array
     // Even if there are minor read-write inconsistencies, it doesn't affect the search process
     void set_pending_node(id_t node_id) {
         if(!pending_delete_enabled.load()) {
@@ -777,7 +753,7 @@ public:
         pending_delete_nodes.insert(node_id);
     }
     
-    // OPTIMIZED: Batch set pending nodes - lock-free
+    // Batch set pending nodes - lock-free
     void set_pending_nodes_batch(const std::vector<id_t>& node_ids) {
         if(!pending_delete_enabled.load() || node_ids.empty()) {
             return;
@@ -793,14 +769,15 @@ public:
         pending_delete_nodes.insert(node_ids.begin(), node_ids.end());
     }
     
-    // OPTIMIZED: Lock-free read - no locks needed!
+    // Lock-free read - no locks needed!
     // Directly read from atomic array, completely lock-free
+    // Use memory_order_relaxed since this is just a flag check, not a synchronization point
     bool is_pending_node(id_t node_id) {
         if(node_id >= max_elements) {
             return false;
         }
-        // Lock-free read: directly read atomic bool
-        return marked_pending_nodes[node_id].load(std::memory_order_acquire);
+        // Lock-free read: directly read atomic bool with relaxed ordering for better performance
+        return marked_pending_nodes[node_id].load(std::memory_order_relaxed);
     }
     
     // Lock-free clear: set all to false
@@ -1032,7 +1009,7 @@ public:
     }
     
     // Clean up edges pointing to deleted nodes (called during search)
-    // OPTIMIZED: Use try_lock to avoid blocking search operations
+    // Use try_lock to avoid blocking search operations
     void CleanupEdgesToDeletedNodes(id_t node_id) {
         if(node_id >= max_elements || node_id >= n) return;
         if(is_deleted(node_id)) return;  // Don't process if node itself is deleted
@@ -1081,10 +1058,11 @@ public:
         }
     }
     
-    // Update node access time (called during search) - OPTIMIZED: Use thread-local buffer
+    // Update node access time (called during search) - Use thread-local buffer
     void UpdateNodeAccessTime(id_t node_id) {
         if(node_id >= max_elements || node_id >= n) return;
-        if(!lazy_delete_enabled.load()) return;
+        // Use relaxed memory order since this is already guarded by lazy_delete_enabled_cached check
+        if(!lazy_delete_enabled.load(std::memory_order_relaxed)) return;
         
         auto now = std::chrono::steady_clock::now();
         NodeAccessTimeBuffer* buffer = GetAccessTimeBuffer();
@@ -1270,7 +1248,7 @@ public:
             }
         }
         
-        // Step 5: Map back to original Nq x Nq matrix (optimized: only map nodes in groups)
+        // Step 5: Map back to original Nq x Nq matrix (only map nodes in groups)
         result.H.resize(Nq);
         for(int i = 0; i < (int)Nq; ++i){
             result.H[i].resize(Nq, ngfixlib::EH_INF);
@@ -1577,7 +1555,7 @@ public:
         
         size_t ts = current_timestamp.fetch_add(1);
         
-        // OPTIMIZED: Use try_lock to avoid blocking search operations
+        // Use try_lock to avoid blocking search operations
         for(auto [u, vs] : new_edges) {
             std::unique_lock <std::shared_mutex> lock(node_locks[u], std::try_to_lock);
             if(lock.owns_lock()) {
@@ -1609,7 +1587,7 @@ public:
         
         size_t ts = current_timestamp.fetch_add(1);
         
-        // OPTIMIZED: Use try_lock to avoid blocking search operations
+        // Use try_lock to avoid blocking search operations
         for(auto [u, vs] : new_edges) {
             std::unique_lock <std::shared_mutex> lock(node_locks[u], std::try_to_lock);
             if(lock.owns_lock()) {
@@ -1769,6 +1747,11 @@ public:
             ef = k;
         }
 
+        // Cache atomic checks at function start to avoid repeated loads
+        // Use relaxed memory order since these are just feature flags, not synchronization points
+        bool lazy_delete_enabled_cached = lazy_delete_enabled.load(std::memory_order_relaxed);
+        bool pending_delete_enabled_cached = pending_delete_enabled.load(std::memory_order_relaxed);
+
         ngfixlib::Search_QuadHeap q0(ef, visited_list_pool_);
         auto q = &q0;
         
@@ -1776,8 +1759,11 @@ public:
             return std::vector<std::pair<float, id_t>>();
         }
         
-        // Update entry point access time
-        if(lazy_delete_enabled.load()) {
+        // Update entry point access time for lazy delete
+        //     candidate 
+        //     top_candidate 1000
+        // Only update if entry point is marked for deletion (should rarely happen)
+        if(lazy_delete_enabled_cached && is_deleted(entry_point)) {
             UpdateNodeAccessTime(entry_point);
         }
         
@@ -1806,40 +1792,64 @@ public:
             }
             
             // Update node access time for lazy delete
-            if(lazy_delete_enabled.load()) {
+            // Only update access time if node is marked for deletion
+            // This avoids unnecessary map insertions for nodes that are not being deleted
+            if(lazy_delete_enabled_cached && is_deleted(current_node_id)) {
                 UpdateNodeAccessTime(current_node_id);
             }
             
-            // OPTIMIZED: Reduce CleanupEdgesToDeletedNodes call frequency
-            // Only call every N nodes to reduce overhead (sampling approach)
+            // Reduce CleanupEdgesToDeletedNodes call frequency
+            // Only call every 20 nodes to reduce overhead (increased from 10 to 20)
             static thread_local size_t cleanup_counter = 0;
-            if(lazy_delete_enabled.load() && (cleanup_counter++ % 10 == 0)) {
+            if(lazy_delete_enabled_cached && (cleanup_counter++ % 20 == 0)) {
                 CleanupEdgesToDeletedNodes(current_node_id);
             }
+            
+            // Defer is_pending check until we actually need it (inside the loop)
+            // This avoids checking for every node when most nodes are not pending
+            // We'll check lazily only when we find a candidate that needs to be recorded
             
             std::shared_lock <std::shared_mutex> lock(node_locks[current_node_id]);
             auto [outs, sz, st] = getNeighbors(current_node_id);
             
+            // Check is_pending only once per node, and only if pending_delete is enabled
+            // Cache the result to avoid repeated checks in the inner loop
             bool is_pending = false;
-            if(pending_delete_enabled.load(std::memory_order_acquire)) {
+            if(pending_delete_enabled_cached) {
                 is_pending = is_pending_node(current_node_id);
             }
             
+            // Early exit if no neighbors to process
+            if(sz == 0) {
+                continue;
+            }
+            
+            // Process neighbors - do not skip deleted nodes (they are needed for search path exploration)
+            // Deleted nodes will be added to candidate_set but not to top_candidates (handled by push function)
             for (int i = st; i < st + sz; ++i) {
                 id_t candidate_id = outs[i];
+                
+                // Only check bounds, not deleted status (deleted nodes are needed for search traversal)
                 if(candidate_id >= max_elements) {
                     continue;
                 }
                 
+                // Prefetch next candidate's visited status early
                 if(i < st + sz - 1) {
                     q->prefetch_visited_list(outs[i+1]);
                 }
+                
                 if (!q->is_visited(candidate_id)) {
                     q->set_visited(candidate_id);
                     float dist = getQueryDist(candidate_id, query_data);
-                    q->push(candidate_id, dist, is_deleted(candidate_id));
+                    
+                    // Pass is_deleted flag to push function (matches NGFix behavior)
+                    // Deleted nodes go to candidate_set but not top_candidates
+                    bool candidate_deleted = is_deleted(candidate_id);
+                    q->push(candidate_id, dist, candidate_deleted);
                     
                     // Only record if node is pending (minimal overhead when not pending)
+                    // is_pending is already cached above, so this is just a simple boolean check
                     if(is_pending) {
                         RecordInServeEdge(current_node_id, candidate_id);
                     }
@@ -1864,6 +1874,9 @@ public:
         float d_worst_final;          // Final top-k worst distance
         float d_best_cand_final;      // Final priority queue best candidate distance
         size_t t_last_improve;       // Last step index where d_worst improved
+        size_t insert_count;         // Number of actual insert operations (push calls that succeed)
+        size_t expand_count;         // nexpand: nodes popped from candidate PQ and neighbors visited
+        float d_k;                  // Distance dynamics: top-k distance change in last window
     };
     
     std::tuple<std::vector<std::pair<float, id_t> >, size_t, LightweightMetrics> 
@@ -1875,11 +1888,16 @@ public:
             ef = k;
         }
 
+        // Cache atomic checks at function start to avoid repeated loads
+        // Use relaxed memory order since these are just feature flags, not synchronization points
+        bool lazy_delete_enabled_cached = lazy_delete_enabled.load(std::memory_order_relaxed);
+        bool pending_delete_enabled_cached = pending_delete_enabled.load(std::memory_order_relaxed);
+
         ngfixlib::Search_QuadHeap q0(ef, visited_list_pool_);
         Search_QuadHeap* q = &q0;
         
         if(entry_point >= max_elements || entry_point >= node_locks.size()) {
-            LightweightMetrics empty_metrics = {0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0};
+            LightweightMetrics empty_metrics = {0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0, 0, 0, 0.0f};
             return std::make_tuple(std::vector<std::pair<float, id_t>>(), 0, empty_metrics);
         }
         
@@ -1892,11 +1910,16 @@ public:
         metrics.d_worst_early = std::numeric_limits<float>::max();
         metrics.d_worst_final = std::numeric_limits<float>::max();
         metrics.d_best_cand_final = std::numeric_limits<float>::max();
+        metrics.expand_count = 0;
+        metrics.d_k = 0.0f;
         
         float d_worst_prev = std::numeric_limits<float>::max();
         size_t S_0 = std::min((size_t)std::ceil(alpha * ef), (size_t)1000);
         bool early_stage_captured = false;
         const float eps = 1e-6f;
+        const size_t window_step = std::max((size_t)1, (size_t)20);
+        float d_worst_prev_window = std::numeric_limits<float>::max();
+        float d_worst_last_window = std::numeric_limits<float>::max();
         
         ndc = 1;
         
@@ -1909,11 +1932,16 @@ public:
             float d_best_cand_current = q->get_best_candidate_dist();
             
             if(d_worst_current < d_worst_prev - eps) {
-                metrics.t_last_improve = ndc;
+                metrics.t_last_improve = hop;
                 d_worst_prev = d_worst_current;
             }
             
-            if(!early_stage_captured && ndc >= S_0) {
+            if(hop > 0 && (hop % window_step) == 0 && d_worst_current < std::numeric_limits<float>::max()) {
+                d_worst_prev_window = d_worst_last_window;
+                d_worst_last_window = d_worst_current;
+            }
+            
+            if(!early_stage_captured && hop >= S_0) {
                 if(d_worst_current < std::numeric_limits<float>::max()) {
                     metrics.d_worst_early = d_worst_current;
                     early_stage_captured = true;
@@ -1944,35 +1972,41 @@ public:
             }
             
             // Update node access time for lazy delete
-            if(lazy_delete_enabled.load()) {
+            // Only update access time if node is marked for deletion
+            // This avoids unnecessary map insertions for nodes that are not being deleted
+            if(lazy_delete_enabled_cached && is_deleted(current_node_id)) {
                 UpdateNodeAccessTime(current_node_id);
             }
             
-            // OPTIMIZED: Reduce CleanupEdgesToDeletedNodes call frequency
-            // Only call every N nodes to reduce overhead (sampling approach)
+            // Check if node is pending before acquiring lock (lock-free check)
+            // This allows us to skip RecordInServeEdge calls early if node is not pending
+            bool is_pending = false;
+            if(pending_delete_enabled_cached) {
+                is_pending = is_pending_node(current_node_id);
+            }
+            
+            // Reduce CleanupEdgesToDeletedNodes call frequency
+            // Only call every 20 nodes to reduce overhead (increased from 10 to 20)
             static thread_local size_t cleanup_counter = 0;
-            if(lazy_delete_enabled.load() && (cleanup_counter++ % 10 == 0)) {
+            if(lazy_delete_enabled_cached && (cleanup_counter++ % 20 == 0)) {
                 CleanupEdgesToDeletedNodes(current_node_id);
             }
             
             std::shared_lock <std::shared_mutex> lock(node_locks[current_node_id]);
             auto [outs, sz, st] = getNeighbors(current_node_id);
             
-            // OPTIMIZED: Check if node is pending delete with lock-free fast path
-            // The is_pending_node now uses try_lock to avoid blocking
-            bool is_pending = false;
-            if(pending_delete_enabled.load(std::memory_order_acquire)) {
-                is_pending = is_pending_node(current_node_id);
+            // Early exit if no neighbors to process
+            if(sz == 0) {
+                continue;
             }
             
+            // Process neighbors - do not skip deleted nodes (they are needed for search path exploration)
+            // Deleted nodes will be added to candidate_set but not to top_candidates (handled by push function)
             for (int i = st; i < st + sz; ++i) {
                 id_t candidate_id = outs[i];
-                if(candidate_id >= max_elements) {
-                    continue;
-                }
                 
-                // Skip deleted nodes
-                if(is_deleted(candidate_id)) {
+                // Only check bounds, not deleted status (deleted nodes are needed for search traversal)
+                if(candidate_id >= max_elements) {
                     continue;
                 }
                 
@@ -1982,16 +2016,21 @@ public:
                 if (!q->is_visited(candidate_id)) {
                     q->set_visited(candidate_id);
                     float dist = getQueryDist(candidate_id, query_data);
-                    q->push(candidate_id, dist, is_deleted(candidate_id));
                     
-                    // Update candidate node access time
-                    if(lazy_delete_enabled.load()) {
-                        UpdateNodeAccessTime(candidate_id);
-                    }
+                    // Pass is_deleted flag to push function (matches NGFix behavior)
+                    // Deleted nodes go to candidate_set but not top_candidates
+                    bool candidate_deleted = is_deleted(candidate_id);
+                    q->push(candidate_id, dist, candidate_deleted);
                     
-                    // If node is in pending_delete_nodes and edge was pushed (selected), record it as in-serve
+                    // Only record if node is pending (minimal overhead when not pending)
+                    // is_pending is already cached above, so this is just a simple boolean check
                     if(is_pending) {
                         RecordInServeEdge(current_node_id, candidate_id);
+                    }
+                    
+                    // Update candidate node access time for lazy delete
+                    if(lazy_delete_enabled_cached && candidate_deleted) {
+                        UpdateNodeAccessTime(candidate_id);
                     }
                     
                     ndc += 1;
@@ -2018,9 +2057,17 @@ public:
             metrics.d_worst_early = metrics.d_worst_final;
         }
         
-        metrics.S = ndc;
+        metrics.S = hop;
+        metrics.expand_count = hop;
         metrics.r_visit = (ef > 0) ? (float)metrics.S / ef : 0.0f;
         metrics.r_early = (metrics.S > 0) ? (float)metrics.t_last_improve / metrics.S : 0.0f;
+        metrics.insert_count = q->insert_count;  // Get insert count from search queue
+        // d_k: distance change in last window (d_worst at last window boundary -> final)
+        if(d_worst_last_window < std::numeric_limits<float>::max() && metrics.d_worst_final < std::numeric_limits<float>::max()) {
+            metrics.d_k = metrics.d_worst_final - d_worst_last_window;
+        } else if(metrics.d_worst_final < std::numeric_limits<float>::max() && metrics.d_worst_early < std::numeric_limits<float>::max()) {
+            metrics.d_k = metrics.d_worst_final - metrics.d_worst_early;
+        }
         
         if(!res.empty()) {
             float top1_dist = res[0].first;
@@ -2070,9 +2117,14 @@ public:
     // ========== Pending Delete Mechanism for Expired Additional Edges ==========
     
     // Update pending delete parameters dynamically
+    // Note: This is safe to call during execution because:
+    // 1. page_num is atomic, so reads/writes are thread-safe
+    // 2. PendingDeleteWorker reads page_num at the start of each epoch into a local variable
+    // 3. The entire epoch uses the local variable, so changes to page_num only affect the next epoch
     void UpdatePendingDeleteParams(size_t epoch_duration_ms_, size_t page_num_) {
-        epoch_duration_ms.store(epoch_duration_ms_);
-        page_num.store(page_num_);
+        // Use memory_order_release to ensure the new values are visible to other threads
+        epoch_duration_ms.store(epoch_duration_ms_, std::memory_order_release);
+        page_num.store(page_num_, std::memory_order_release);
     }
     
     // Get current pending delete parameters
@@ -2215,8 +2267,11 @@ public:
     // Background worker thread for pending delete
     void PendingDeleteWorker() {
         while(!should_stop_pending_delete.load()) {
-            size_t epoch_ms = epoch_duration_ms.load();
-            size_t pages = page_num.load();
+            // Read parameters at the start of each epoch into local variables
+            // This ensures the entire epoch uses consistent values, even if parameters
+            // are modified during the epoch execution
+            size_t epoch_ms = epoch_duration_ms.load(std::memory_order_acquire);
+            size_t pages = page_num.load(std::memory_order_acquire);
             
             // Step 1: Randomly select pages and mark nodes in those pages as pending delete
             MarkNodesForDeletionByPages(pages);
@@ -2232,11 +2287,6 @@ public:
             if(should_stop_pending_delete.load()) {
                 break;
             }
-            
-            // Step 4: Flush all thread buffers before cleanup (ensure all in-serve edges are recorded)
-            // This is done implicitly when threads access buffers next time, but we can also
-            // force flush by accessing the buffer (though we can't easily do this for all threads)
-            // For now, rely on natural flush when threads access buffers
             
             // Step 5: At epoch end, remove additional edges that are not in in-serve set
             CleanupPendingDeleteEdges();
@@ -2298,13 +2348,14 @@ public:
             }
         }
         
-        // OPTIMIZED: Batch update pending_delete_nodes with single lock acquisition
+        // Batch update pending_delete_nodes with single lock acquisition
         // This reduces lock contention by acquiring lock only once instead of once per node
         if(!nodes_to_mark.empty()) {
             set_pending_nodes_batch(nodes_to_mark);
         }
         
-        current_epoch.fetch_add(1);
+        // Note: current_epoch is incremented in PendingDeleteWorker after the epoch completes
+        // Do not increment it here to avoid double increment
     }
     
     // Clean up additional edges that are not in in-serve set
@@ -2316,7 +2367,7 @@ public:
             if(node_id >= max_elements) continue;
             
             // Remove edges from the graph
-            // OPTIMIZED: Use try_lock to avoid blocking search operations
+            // Use try_lock to avoid blocking search operations
             try {
                 std::unique_lock<std::shared_mutex> node_lock(node_locks[node_id], std::try_to_lock);
                 if(!node_lock.owns_lock()) {
@@ -2359,21 +2410,22 @@ public:
     
     // Record an edge as in-serve (called during search when edge is selected)
     // Note: is_pending_node is already checked in searchKnn, so we don't need to check again
+    // Removed time measurement and redundant pending_delete_enabled check
     void RecordInServeEdge(id_t node_id, id_t neighbor_id) {
-        if(!pending_delete_enabled.load(std::memory_order_acquire)) {
-            return;
-        }
-        
-        // Optimized: Use thread-local buffer to batch inserts and reduce lock contention
-        // Measure overhead (minimal - just adding to vector)
-        auto insert_start = std::chrono::high_resolution_clock::now();
+        // pending_delete_enabled is already checked in searchKnn before calling this
+        // So we can skip the check here to reduce overhead
         
         ThreadLocalBuffer* buffer = GetThreadBuffer();
-        size_t current_ep = current_epoch.load(std::memory_order_acquire);
+        
+        // Use relaxed memory order for epoch check (only need to detect changes, not exact value)
+        size_t current_ep = current_epoch.load(std::memory_order_relaxed);
         
         // Check if epoch changed (need to flush old buffer)
-        if(buffer->epoch != current_ep) {
-            FlushThreadBuffer(buffer);
+        // Only check epoch if buffer is not empty (common case optimization)
+        if(buffer->edges.empty() || buffer->epoch != current_ep) {
+            if(!buffer->edges.empty() && buffer->epoch != current_ep) {
+                FlushThreadBuffer(buffer);
+            }
             buffer->epoch = current_ep;
         }
         
@@ -2382,14 +2434,10 @@ public:
         total_set_insert_count.fetch_add(1, std::memory_order_relaxed);
         
         // Flush if buffer is full (larger threshold = less frequent locks)
-        size_t threshold = buffer_flush_threshold.load(std::memory_order_acquire);
-        if(buffer->edges.size() >= threshold) {
+        // Only check threshold if buffer size is close to threshold
+        if(buffer->edges.size() >= buffer_flush_threshold.load(std::memory_order_relaxed)) {
             FlushThreadBuffer(buffer);
         }
-        
-        auto insert_end = std::chrono::high_resolution_clock::now();
-        auto insert_time = std::chrono::duration_cast<std::chrono::nanoseconds>(insert_end - insert_start).count();
-        total_set_insert_time_ns.fetch_add(insert_time, std::memory_order_relaxed);
     }
     
     // Flush thread-local buffer to global in_serve_edges

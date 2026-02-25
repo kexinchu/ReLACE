@@ -605,14 +605,48 @@ void ConnectivityEnhancementThread(HNSW_Ours<float>* index,
     std::cout << "[ConnectivityEnhancementThread] Stopped" << std::endl;
 }
 
-// Adaptive parameter adjustment thread: adjusts epoch_duration_ms and page_num based on performance
+// Adaptive parameter adjustment thread: adjusts page_num based on recent performance (last 5 minutes)
+// epoch_duration_ms is fixed at 3000ms and will not be changed
 void AdaptiveParamsThread(HNSW_Ours<float>* index, const std::string& result_file) {
-    std::cout << "[AdaptiveParamsThread] Started (adjusts parameters every 30 minutes)" << std::endl;
-    
     const size_t ADJUSTMENT_INTERVAL_MINUTES = 30;
+    const size_t ANALYSIS_WINDOW_MINUTES = 5;  // Analyze last 5 minutes of data
+    const double CHANGE_THRESHOLD_PCT = 1.0;  // Threshold: 1% change to trigger adjustment
     size_t adjustment_count = 0;
     
-    // Wait for first 30 minutes of data before making adjustments
+    // Store previous round's statistics to avoid recomputation
+    bool has_previous_round = false;
+    double prev_round_avg_ndc = 0.0;
+    double prev_round_avg_latency = 0.0;
+    double prev_round_avg_recall = 0.0;
+    
+    // Helper function to parse CSV row
+    struct StatRow {
+        double recall;
+        double ndc;
+        double latency;
+    };
+    
+    auto parse_csv_row = [](const std::string& line) -> StatRow {
+        StatRow row = {0.0, 0.0, 0.0};
+        std::istringstream iss(line);
+        std::string token;
+        size_t col = 0;
+        
+        while(std::getline(iss, token, ',')) {
+            if(col == 2) {  // avg_recall
+                row.recall = std::stod(token);
+            } else if(col == 3) {  // avg_ndc
+                row.ndc = std::stod(token);
+            } else if(col == 4) {  // avg_latency_ms
+                row.latency = std::stod(token);
+                break;
+            }
+            col++;
+        }
+        return row;
+    };
+    
+    // Wait for first adjustment interval before making adjustments
     std::this_thread::sleep_for(std::chrono::minutes(ADJUSTMENT_INTERVAL_MINUTES));
     
     while(!stop_test.load()) {
@@ -639,136 +673,135 @@ void AdaptiveParamsThread(HNSW_Ours<float>* index, const std::string& result_fil
         }
         in.close();
         
-        if(lines.size() < ADJUSTMENT_INTERVAL_MINUTES) {
+        if(lines.size() < ANALYSIS_WINDOW_MINUTES) {
             std::cout << "[AdaptiveParamsThread] Not enough data yet (" << lines.size() 
-                      << " minutes, need " << ADJUSTMENT_INTERVAL_MINUTES << ")" << std::endl;
+                      << " minutes, need " << ANALYSIS_WINDOW_MINUTES << ")" << std::endl;
             std::this_thread::sleep_for(std::chrono::minutes(ADJUSTMENT_INTERVAL_MINUTES));
             continue;
         }
         
-        // Get last 30 minutes of data
-        size_t start_idx = lines.size() >= ADJUSTMENT_INTERVAL_MINUTES ? 
-                          lines.size() - ADJUSTMENT_INTERVAL_MINUTES : 0;
+        // Get last 5 minutes of data (most recent 5 minutes)
+        size_t start_idx = lines.size() >= ANALYSIS_WINDOW_MINUTES ? 
+                          lines.size() - ANALYSIS_WINDOW_MINUTES : 0;
         
-        // Parse CSV data
-        struct StatRow {
-            double recall;
-            double ndc;
-            double latency;
-        };
-        
-        std::vector<StatRow> stats;
+        // Parse and calculate average for current 5 minutes
+        std::vector<StatRow> current_stats;
         for(size_t i = start_idx; i < lines.size(); ++i) {
-            std::istringstream iss(lines[i]);
-            std::string token;
-            StatRow row;
-            size_t col = 0;
-            
-            while(std::getline(iss, token, ',')) {
-                if(col == 2) {  // avg_recall
-                    row.recall = std::stod(token);
-                } else if(col == 3) {  // avg_ndc
-                    row.ndc = std::stod(token);
-                } else if(col == 4) {  // avg_latency_ms
-                    row.latency = std::stod(token);
-                    break;
-                }
-                col++;
-            }
-            stats.push_back(row);
+            current_stats.push_back(parse_csv_row(lines[i]));
         }
         
-        if(stats.size() < 2) {
+        if(current_stats.empty()) {
             std::cout << "[AdaptiveParamsThread] Not enough data points" << std::endl;
             std::this_thread::sleep_for(std::chrono::minutes(ADJUSTMENT_INTERVAL_MINUTES));
             continue;
         }
         
-        // Analyze data
-        double first_recall = stats[0].recall;
-        double last_recall = stats.back().recall;
-        double recall_drop = first_recall - last_recall;
-        double recall_drop_pct = (recall_drop / first_recall) * 100.0;
+        // Calculate average for current 5 minutes
+        double current_avg_ndc = 0.0;
+        double current_avg_latency = 0.0;
+        double current_avg_recall = 0.0;
+        for(const auto& stat : current_stats) {
+            current_avg_ndc += stat.ndc;
+            current_avg_latency += stat.latency;
+            current_avg_recall += stat.recall;
+        }
+        current_avg_ndc /= current_stats.size();
+        current_avg_latency /= current_stats.size();
+        current_avg_recall /= current_stats.size();
         
-        // Calculate trends for ndc and latency
-        double first_ndc = stats[0].ndc;
-        double last_ndc = stats.back().ndc;
-        double ndc_increase = last_ndc - first_ndc;
-        double ndc_increase_pct = (ndc_increase / first_ndc) * 100.0;
+        // Calculate changes compared to previous round (30 minutes ago)
+        double ndc_change_pct = 0.0;
+        double latency_change_pct = 0.0;
+        double recall_change_pct = 0.0;
         
-        double first_latency = stats[0].latency;
-        double last_latency = stats.back().latency;
-        double latency_increase = last_latency - first_latency;
-        double latency_increase_pct = (latency_increase / first_latency) * 100.0;
-        
-        // Calculate linear trend for ndc and latency (using simple linear regression)
-        double ndc_trend = 0.0;
-        double latency_trend = 0.0;
-        if(stats.size() > 1) {
-            double sum_x = 0.0, sum_y_ndc = 0.0, sum_y_latency = 0.0;
-            double sum_xy_ndc = 0.0, sum_xy_latency = 0.0;
-            double sum_x2 = 0.0;
-            
-            for(size_t i = 0; i < stats.size(); ++i) {
-                double x = (double)i;
-                sum_x += x;
-                sum_y_ndc += stats[i].ndc;
-                sum_y_latency += stats[i].latency;
-                sum_xy_ndc += x * stats[i].ndc;
-                sum_xy_latency += x * stats[i].latency;
-                sum_x2 += x * x;
+        if(has_previous_round) {
+            if(prev_round_avg_ndc > 0.0) {
+                ndc_change_pct = ((current_avg_ndc - prev_round_avg_ndc) / prev_round_avg_ndc) * 100.0;
             }
-            
-            double n = (double)stats.size();
-            double denominator = n * sum_x2 - sum_x * sum_x;
-            if(std::abs(denominator) > 1e-6) {
-                ndc_trend = (n * sum_xy_ndc - sum_x * sum_y_ndc) / denominator;
-                latency_trend = (n * sum_xy_latency - sum_x * sum_y_latency) / denominator;
+            if(prev_round_avg_latency > 0.0) {
+                latency_change_pct = ((current_avg_latency - prev_round_avg_latency) / prev_round_avg_latency) * 100.0;
+            }
+            if(prev_round_avg_recall > 0.0) {
+                recall_change_pct = ((current_avg_recall - prev_round_avg_recall) / prev_round_avg_recall) * 100.0;
             }
         }
         
-        std::cout << "[AdaptiveParamsThread] Analysis (last " << stats.size() << " minutes):" << std::endl;
-        std::cout << "  Recall: " << first_recall << " -> " << last_recall 
-                  << " (drop: " << recall_drop_pct << "%)" << std::endl;
-        std::cout << "  NDC: " << first_ndc << " -> " << last_ndc 
-                  << " (increase: " << ndc_increase_pct << "%, trend: " << ndc_trend << ")" << std::endl;
-        std::cout << "  Latency: " << first_latency << " -> " << last_latency 
-                  << " (increase: " << latency_increase_pct << "%, trend: " << latency_trend << ")" << std::endl;
+        std::cout << "[AdaptiveParamsThread] Analysis (last " << ANALYSIS_WINDOW_MINUTES << " minutes):" << std::endl;
+        if(has_previous_round) {
+            std::cout << "  Previous round (30 min ago, last " << ANALYSIS_WINDOW_MINUTES << " min): NDC=" 
+                      << prev_round_avg_ndc << ", Latency=" << prev_round_avg_latency 
+                      << "ms, Recall=" << prev_round_avg_recall << std::endl;
+        }
+        std::cout << "  Current round (last " << ANALYSIS_WINDOW_MINUTES << " min): NDC=" << current_avg_ndc 
+                  << ", Latency=" << current_avg_latency << "ms, Recall=" << current_avg_recall << std::endl;
+        if(has_previous_round) {
+            std::cout << "  Changes (percentage): NDC=" << std::showpos << std::fixed << std::setprecision(2) 
+                      << ndc_change_pct << "%, Latency=" << latency_change_pct 
+                      << "%, Recall=" << recall_change_pct << "%" << std::noshowpos << std::endl;
+        }
         
         // Get current parameters
         auto [current_epoch_ms, current_page_num] = index->GetPendingDeleteParams();
+        const size_t FIXED_EPOCH_MS = 3000;  // Fixed epoch duration, never change
         std::cout << "  Current params: epoch_duration_ms=" << current_epoch_ms 
-                  << ", page_num=" << current_page_num << std::endl;
+                  << " (FIXED at " << FIXED_EPOCH_MS << "ms), page_num=" << current_page_num << std::endl;
         
         // Decision logic
         bool should_adjust = false;
         size_t new_page_num = current_page_num;
         
-        // Rule 1: If recall drop > 1%, don't adjust (connectivity issue)
-        if(recall_drop_pct > 1.0) {
-            std::cout << "  Decision: Recall drop > 1%, skipping adjustment (connectivity issue)" << std::endl;
+        if(!has_previous_round) {
+            std::cout << "  Decision: No previous round data for comparison, keeping current params" << std::endl;
+            // Save current round statistics for next time
+            has_previous_round = true;
+            prev_round_avg_ndc = current_avg_ndc;
+            prev_round_avg_latency = current_avg_latency;
+            prev_round_avg_recall = current_avg_recall;
         } else {
-            // Rule 2: If recall is stable but ndc and latency are increasing, increase page_num
-            bool ndc_increasing = ndc_trend > 0.0 && ndc_increase_pct > 2.0;  // Trend positive and >2% increase
-            bool latency_increasing = latency_trend > 0.0 && latency_increase_pct > 2.0;  // Trend positive and >2% increase
-            
-            if(ndc_increasing || latency_increasing) {
-                should_adjust = true;
-                new_page_num = current_page_num + 1;
-                std::cout << "  Decision: Recall stable, but ";
-                if(ndc_increasing) std::cout << "NDC increasing ";
-                if(latency_increasing) std::cout << "Latency increasing ";
-                std::cout << "- increasing page_num: " << current_page_num << " -> " << new_page_num << std::endl;
-            } else {
-                std::cout << "  Decision: No significant increase in NDC or latency, keeping current params" << std::endl;
+            // Check if NDC change exceeds threshold (1%)
+            if(std::abs(ndc_change_pct) >= CHANGE_THRESHOLD_PCT) {
+                // Calculate new page_num: round(ndc_change_pct * 100) + current_page_num
+                int page_num_delta = static_cast<int>(std::round(ndc_change_pct));
+                long long new_page_num_long = static_cast<long long>(current_page_num);
+                if (recall_change_pct < -1.0){ // recall decrease, should decrease page_num
+                    new_page_num_long -= std::max<long long>(page_num_delta, 1);
+                } else {
+                    if (ndc_change_pct > 0) { // ndc increase, should increase page_num
+                        new_page_num_long += page_num_delta;
+                    } else {
+                        // ndc decrease, should decrease page_num
+                        new_page_num_long -= std::max<long long>(page_num_delta, 1);
+                    }
+                }
+                
+                // Ensure page_num is at least 1
+                if(new_page_num_long < 1) {
+                    new_page_num = 1;
+                    should_adjust = true;
+                    std::cout << "  Decision: NDC change=" << std::fixed << std::setprecision(2) 
+                                << ndc_change_pct << "%, calculated page_num_delta=" << page_num_delta 
+                                << ", but limiting to minimum 1" << std::endl;
+                } else {
+                    new_page_num = static_cast<size_t>(new_page_num_long);
+                    should_adjust = true;
+                    std::cout << "  Decision: NDC change=" << std::fixed << std::setprecision(2) 
+                                << ndc_change_pct << "%, page_num_delta=" << page_num_delta 
+                                << " -> adjusting page_num: " << current_page_num << " -> " << new_page_num << std::endl;
+                }
+                
+                // Save current round statistics for next time
+                prev_round_avg_ndc = current_avg_ndc;
+                prev_round_avg_latency = current_avg_latency;
+                prev_round_avg_recall = current_avg_recall;
             }
         }
         
         // Apply adjustment
         if(should_adjust) {
-            index->UpdatePendingDeleteParams(current_epoch_ms, new_page_num);
-            std::cout << "  Applied: epoch_duration_ms=" << current_epoch_ms 
-                      << ", page_num=" << new_page_num << std::endl;
+            // Always keep epoch_duration_ms fixed at 3000ms
+            index->UpdatePendingDeleteParams(FIXED_EPOCH_MS, new_page_num);
+            std::cout << "  Applied: epoch_duration_ms=" << FIXED_EPOCH_MS 
+                      << " (FIXED), page_num=" << new_page_num << std::endl;
         }
         
         std::cout << std::endl;
@@ -900,6 +933,8 @@ int main(int argc, char* argv[]) {
             paths["K"] = argv[++i];
         if(arg == "--duration_minutes" && i + 1 < argc)
             paths["duration_minutes"] = argv[++i];
+        if(arg == "--result_file" && i + 1 < argc)
+            paths["result_file"] = argv[++i];
     }
     
     // Default values
@@ -908,6 +943,7 @@ int main(int argc, char* argv[]) {
     std::string train_gt_path = paths["train_gt_path"];
     std::string additional_vector_path = paths["additional_vector_path"];
     std::string result_dir = paths.count("result_dir") ? paths["result_dir"] : "./data/runtime_update_test";
+    std::string result_file_name = paths.count("result_file") ? paths["result_file"] : "runtime_update_results_adaptive_params.csv";
     std::string metric_str = paths.count("metric") ? paths["metric"] : "ip_float";
     size_t k = paths.count("K") ? std::stoi(paths["K"]) : 100;
     size_t duration_minutes = paths.count("duration_minutes") ? std::stoi(paths["duration_minutes"]) : 60;
@@ -924,7 +960,7 @@ int main(int argc, char* argv[]) {
     std::cout << "Search QPS: 1000" << std::endl;
     std::cout << "Insert QPS: 126" << std::endl;
     std::cout << "Delete QPS: 14 (9:1 ratio with insert)" << std::endl;
-    std::cout << "Graph fixes: DISABLED (testing pure insert/delete + search)" << std::endl;
+    std::cout << "Graph fixes: ENABLED (NGFixOptimized during insert + ConnectivityEnhancementThread)" << std::endl;
     std::cout << std::endl;
     
     // Load data
@@ -1108,8 +1144,8 @@ int main(int argc, char* argv[]) {
     }
     std::cout << std::endl;
     
-    // Create result file (use new filename to avoid overwriting current test)
-    std::string result_file = result_dir + "/runtime_update_results_q1000_i140.csv";
+    // Create result file
+    std::string result_file = result_dir + "/" + result_file_name;
     std::ofstream out(result_file);
     if(out.is_open()) {
         out << "timestamp,query_count,avg_recall,avg_ndc,avg_latency_ms,total_searches,total_inserts,successful_inserts,failed_inserts,total_deletes,successful_deletes,failed_deletes,index_size\n";
@@ -1164,14 +1200,18 @@ int main(int argc, char* argv[]) {
     // latency/ndc 
     // hardness 
     // 锁的问题 -> 读的锁问题
-    size_t epoch_duration_ms = 2000;  // 3 second per epoch    // inserve_edge统计周期
-    size_t page_num = 8;  // 8 * 1024; Number of pages to select per epoch
-                          // 8 * 1024 = 8192 随机选择8192个节点
-                          // 算法 vs. 配置
+    size_t epoch_duration_ms = 3000;  // 3 second per epoch - inserve_edge统计周期
+    size_t page_num = 8;  // Initial page_num (ADAPTIVE, will be adjusted every 30 minutes)
+                          // Adjustment logic:
+                          // - If NDC increases > 1% OR latency increases > 1%: page_num += 1
+                          // - If both NDC and latency decrease significantly: page_num -= 1
     index->StartPendingDelete(epoch_duration_ms, page_num);
     std::cout << "Pending delete enabled: epoch_duration=" << epoch_duration_ms 
-              << "ms, page_num=" << page_num << std::endl;
+              << "ms (FIXED), page_num=" << page_num << " (ADAPTIVE, initial value)" << std::endl;
     std::cout << "This will periodically clean up expired additional edges to prevent graph growth." << std::endl;
+    std::cout << "page_num will be adjusted every 30 minutes based on recent performance:" << std::endl;
+    std::cout << "  - Increase if: NDC increases > 2% OR latency increases > 1%" << std::endl;
+    std::cout << "  - Decrease if: Both NDC and latency decrease significantly" << std::endl;
     std::cout << std::endl;
     
     // Start lazy delete mechanism for node deletion
@@ -1182,7 +1222,50 @@ int main(int argc, char* argv[]) {
     std::cout << "This ensures graph connectivity is maintained and n decreases properly." << std::endl;
     std::cout << std::endl;
     
-    // Start threads
+    // Initialize global insert ID counter from current index size (thread-safe)
+    next_global_insert_id.store(index->n.load());
+    std::cout << "Initialized global insert ID counter: " << next_global_insert_id.load() << std::endl;
+    
+    // Warm-up phase: 1 minute for system initialization and warm-up
+    std::cout << "\n=== Warm-up Phase (1 minute) ===" << std::endl;
+    std::cout << "Initializing index structures, warming up CPU cache, memory allocator, etc." << std::endl;
+    std::cout << "No query/insert/delete operations during warm-up." << std::endl;
+    
+    // Start background threads that don't perform queries (they can start during warm-up)
+    std::thread connectivity_thread(ConnectivityEnhancementThread, index, train_query, train_gt,
+                                   train_number, vecdim, k, ef_search);
+    
+    std::thread adaptive_params_thread(AdaptiveParamsThread, index, result_file);
+    
+    // Warm-up: perform some dummy operations to warm up CPU cache, branch predictor, etc.
+    // This helps reduce initial latency spikes
+    std::cout << "Warming up system..." << std::endl;
+    auto warmup_start = std::chrono::steady_clock::now();
+    
+    // Perform some dummy searches to warm up the system
+    // This helps with CPU cache, branch prediction, memory allocation, etc.
+    const size_t warmup_queries = 1000;
+    std::cout << "Performing " << warmup_queries << " dummy queries for warm-up..." << std::endl;
+    for(size_t i = 0; i < warmup_queries; ++i) {
+        size_t query_idx = i % train_number;
+        size_t ndc = 0;
+        auto results = index->searchKnn(train_query + query_idx * vecdim, k, ef_search, ndc);
+        (void)results;  // Suppress unused variable warning
+    }
+    
+    // Wait until 1 minute has passed since warm-up started
+    auto warmup_elapsed = std::chrono::steady_clock::now() - warmup_start;
+    auto warmup_remaining = std::chrono::minutes(1) - warmup_elapsed;
+    if(warmup_remaining.count() > 0) {
+        std::cout << "Waiting " << std::chrono::duration_cast<std::chrono::seconds>(warmup_remaining).count() 
+                  << " seconds to complete 1-minute warm-up..." << std::endl;
+        std::this_thread::sleep_for(warmup_remaining);
+    }
+    
+    std::cout << "Warm-up phase complete. Starting actual test..." << std::endl;
+    std::cout << std::endl;
+    
+    // Start test threads after warm-up
     // FIXED: Create 8 test threads, each with 125 QPS (total 1000 QPS)
     const size_t num_test_threads = 8;  // 8 threads * 125 QPS = 1000 QPS total
     std::vector<std::thread> test_threads;
@@ -1191,19 +1274,10 @@ int main(int argc, char* argv[]) {
                            train_number, additional_number, vecdim, k, ef_search);
     }
     
-    std::thread connectivity_thread(ConnectivityEnhancementThread, index, train_query, train_gt,
-                                   train_number, vecdim, k, ef_search);
-    
     std::thread stats_thread(StatisticsThread, index, vecdim, k, ef_search, result_file);
     
-    std::thread adaptive_params_thread(AdaptiveParamsThread, index, result_file);
-    
-    // Initialize global insert ID counter from current index size (thread-safe)
-    next_global_insert_id.store(index->n.load());
-    std::cout << "Initialized global insert ID counter: " << next_global_insert_id.load() << std::endl;
-    
     std::cout << "=== Started test threads ===" << std::endl;
-    std::cout << "Test will run for " << duration_minutes << " minutes" << std::endl;
+    std::cout << "Test will run for " << duration_minutes << " minutes (after 1-minute warm-up)" << std::endl;
     std::cout << std::endl;
     
     // Wait for duration

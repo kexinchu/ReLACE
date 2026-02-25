@@ -158,6 +158,9 @@ def create_comparison_plots(df1, df2, label1, label2, output_path):
         if df1['minutes_from_start'].max() > 0 or df2['minutes_from_start'].max() > 0:
             max_minutes = max(df1['minutes_from_start'].max(), df2['minutes_from_start'].max())
             ax.set_xticks(range(0, int(max_minutes) + 1, 5))
+        
+        # Format y-axis to start from 0
+        # ax.set_ylim(bottom=0)
     
     # Hide unused subplots
     for idx in range(num_plots, len(axes)):
@@ -191,8 +194,8 @@ def create_comparison_plots(df1, df2, label1, label2, output_path):
 
 if __name__ == '__main__':
     # Default file paths
-    default_file1 = '/workspace/OOD-ANNS/Ours/data/runtime_update_test/runtime_update_results_ngfix.csv'
-    default_file2 = '/workspace/OOD-ANNS/Ours/data/runtime_update_test/runtime_update_results_q1000_i20_d2.csv'
+    default_file1 = '/workspace/OOD-ANNS/Ours/data/runtime_update_test/runtime_update_results_ngfix_1223.csv'
+    default_file2 = '/workspace/OOD-ANNS/Ours/data/runtime_update_test/runtime_update_results_q1000_i140_1230_new2.csv'
     
     if len(sys.argv) >= 3:
         file1 = sys.argv[1]

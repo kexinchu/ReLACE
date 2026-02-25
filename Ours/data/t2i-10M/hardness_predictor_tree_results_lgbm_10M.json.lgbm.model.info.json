@@ -1,6 +1,0 @@
-{
-  "num_trees": 300,
-  "max_depth": 20,
-  "n_features": 17,
-  "n_samples": 10000000
-}

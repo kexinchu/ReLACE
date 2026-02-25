@@ -9,5 +9,6 @@ add_executable(test_hardness_predictor_tree   test_hardness_predictor_tree.cc ..
 add_executable(test_filter_performance   test_filter_performance.cc)
 add_executable(test_runtime_update_end2end   test_runtime_update_end2end.cc ../ourslib/utils/ssd_storage.cc)
 add_executable(test_runtime_update_end2end_ngfix   test_runtime_update_end2end_ngfix.cc)
+add_executable(test_runtime_update_end2end_multi_ef   test_runtime_update_end2end_multi_ef.cc ../ourslib/utils/ssd_storage.cc)
 add_executable(test_index_baseline_performance   test_index_baseline_performance.cc)
 

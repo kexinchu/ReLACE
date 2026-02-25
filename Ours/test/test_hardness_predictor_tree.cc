@@ -14,6 +14,7 @@
 #include <map>
 #include <chrono>
 #include <sstream>
+#include <array>
 
 using namespace ours;
 
@@ -442,7 +443,8 @@ float CalculateRecall(const std::vector<std::pair<float, id_t>>& results, int* g
     return (float)acc / k;
 }
 
-// Extract DARTH features + feature interactions (11 base + interactions)
+// Extract predictor features: Search Budget (efSearch, ndis, nstep, ninsert, nexpand),
+// NN Distance (dclosest, dfurthest, davg, dvar, dp25, dp50, dp75), Distance Dynamics (d_k)
 std::vector<float> extractAllFeatures(
     const HNSW_Ours<float>::LightweightMetrics& metrics,
     size_t ndc,
@@ -451,133 +453,93 @@ std::vector<float> extractAllFeatures(
     size_t k) {
     
     std::vector<float> features;
-    const float eps = 1e-6f;
     
-    // Type: Index (3 features)
-    float nstep = (float)metrics.S;
-    float ndis = (float)ndc;
-    float ninserts = (float)results.size();
-    features.push_back(nstep);
+    // Search Budget
+    float nef = (float)efSearch;       // Size of search budgets
+    float ndis = (float)ndc;           // Number of distance computations
+    float nstep = (float)metrics.S;    // Search steps
+    float ninsert = (float)metrics.insert_count;  // Number of updates in the NN result set
+    float nexpand = (float)metrics.expand_count;  // Nodes popped from candidate PQ and neighbors visited
+    features.push_back(nef);
     features.push_back(ndis);
-    features.push_back(ninserts);
+    features.push_back(nstep);
+    features.push_back(ninsert);
+    features.push_back(nexpand);
     
-    // Type: NN Distance (3 features)
-    float firstNN = 0.0f, closestNN = 0.0f, furthestNN = 0.0f;
+    // NN Distance: current top-k quality
+    float dclosest = 0.0f, dfurthest = 0.0f;
     if(!results.empty()) {
-        firstNN = results[0].first;
-        closestNN = results[0].first;
+        dclosest = results[0].first;
         if(results.size() >= k) {
-            furthestNN = results[k-1].first;
+            dfurthest = results[k-1].first;
         } else {
-            furthestNN = results.back().first;
+            dfurthest = results.back().first;
         }
     }
-    features.push_back(firstNN);
-    features.push_back(closestNN);
-    features.push_back(furthestNN);
+    features.push_back(dclosest);
+    features.push_back(dfurthest);
     
-    // Type: NN Stats (5 features)
-    float avg = 0.0f, var = 0.0f, med = 0.0f, perc25 = 0.0f, perc75 = 0.0f;
+    float davg = 0.0f, dvar = 0.0f;
+    float dp25 = 0.0f, dp50 = 0.0f, dp75 = 0.0f;
     if(!results.empty() && results.size() >= k) {
-        // Extract distances for top-k results
         std::vector<float> distances;
         for(size_t i = 0; i < k && i < results.size(); ++i) {
             distances.push_back(results[i].first);
         }
-        
-        // Calculate statistics
         std::sort(distances.begin(), distances.end());
-        
-        // Average
-        for(float d : distances) avg += d;
-        avg /= distances.size();
-        
-        // Variance
+        size_t n = distances.size();
+        for(float d : distances) davg += d;
+        davg /= n;
         for(float d : distances) {
-            float diff = d - avg;
-            var += diff * diff;
+            float diff = d - davg;
+            dvar += diff * diff;
         }
-        var /= distances.size();
-        
-        // Median
-        med = distances[distances.size() / 2];
-        
-        // 25th percentile
-        size_t idx_25 = distances.size() / 4;
-        perc25 = distances[idx_25];
-        
-        // 75th percentile
-        size_t idx_75 = (distances.size() * 3) / 4;
-        perc75 = distances[idx_75];
+        dvar /= n;
+        const int pcts[] = {25, 50, 75};
+        for(int i = 0; i < 3; ++i) {
+            size_t idx = (n * pcts[i]) / 100;
+            if(idx >= n) idx = n - 1;
+            if(i == 0) dp25 = distances[idx];
+            else if(i == 1) dp50 = distances[idx];
+            else dp75 = distances[idx];
+        }
     }
-    features.push_back(avg);
-    features.push_back(var);
-    features.push_back(med);
-    features.push_back(perc25);
-    features.push_back(perc75);
+    features.push_back(davg);
+    features.push_back(dvar);
+    features.push_back(dp25);
+    features.push_back(dp50);
+    features.push_back(dp75);
     
-    // Feature Interactions (important combinations)
-    // These help capture non-linear relationships
-    if(furthestNN > eps) {
-        features.push_back(firstNN / furthestNN);  // firstNN/furthestNN ratio
-    } else {
-        features.push_back(0.0f);
-    }
-    
-    if(avg > eps) {
-        features.push_back(var / avg);  // Coefficient of variation
-    } else {
-        features.push_back(0.0f);
-    }
-    
-    features.push_back(nstep * avg);  // nstep * avg interaction
-    features.push_back(ndis * var);   // ndis * var interaction
-    
-    if(furthestNN > eps) {
-        features.push_back((furthestNN - firstNN) / furthestNN);  // Relative distance range
-    } else {
-        features.push_back(0.0f);
-    }
-    
-    features.push_back(med / (avg + eps));  // med/avg ratio
+    // Distance Dynamics: distance change in last windows
+    features.push_back(metrics.d_k);
     
     return features;
 }
 
-// DARTH feature names (11 base + 6 interactions = 17 features total)
+// Feature names: 13 features (README predictor features)
 std::vector<std::string> feature_names = {
-    // Type: Index (0-2)
-    "nstep",      // Search step
-    "ndis",       // No. distance calculations
-    "ninserts",   // No. updates in the NN result set
-    // Type: NN Distance (3-5)
-    "firstNN",    // Distance of first NN found
-    "closestNN",  // Distance of current closest NN
-    "furthestNN", // Distance of current furthest (k-th) NN
-    // Type: NN Stats (6-10)
-    "avg",        // Average of distances of the NN
-    "var",        // Variance of distances of NN
-    "med",        // Median of distances of NN
-    "perc25",     // 25th percentile of distances of NN
-    "perc75",     // 75th percentile of distances of NN
-    // Feature Interactions (11-16)
-    "firstNN/furthestNN",  // Distance ratio
-    "var/avg",             // Coefficient of variation
-    "nstep*avg",           // nstep * avg interaction
-    "ndis*var",            // ndis * var interaction
-    "rel_range",           // Relative distance range
-    "med/avg"              // med/avg ratio
+    "nef",       // Size of search budgets (efSearch)
+    "ndis",      // Number of distance computations
+    "nstep",     // Search steps
+    "ninsert",   // Number of updates in the NN result set
+    "nexpand",   // Nodes popped from candidate PQ and neighbors visited
+    "dclosest",  // Distance of current closest NN
+    "dfurthest", // Distance of current furthest NN
+    "davg",      // Average of distances of the current NN
+    "dvar",      // Variance of distances of the current NN
+    "dp25", "dp50", "dp75",  // 25/50/75 percentiles of current NN distances
+    "d_k"        // Distance change in last windows (convergence)
 };
 
 // Parse feature combination from JSON file (from linear regression results)
 std::vector<bool> parseFeatureCombinationFromJSON(const std::string& json_path) {
-    std::vector<bool> mask(17, false);  // 11 base + 6 interactions
+    const size_t n_feat = feature_names.size();
+    std::vector<bool> mask(n_feat, false);
     
     std::ifstream in(json_path);
     if(!in) {
         std::cout << "Warning: Cannot open JSON file, using default feature combination" << std::endl;
-        // Default: use all 17 features (11 base + 6 interactions)
-        for(size_t i = 0; i < 17; ++i) {
+        for(size_t i = 0; i < n_feat; ++i) {
             mask[i] = true;
         }
         return mask;
@@ -621,7 +583,7 @@ std::vector<bool> parseFeatureCombinationFromJSON(const std::string& json_path) 
     size_t count = std::count(mask.begin(), mask.end(), true);
     if(count == 0) {
         std::cout << "Warning: No features found in JSON, using all features" << std::endl;
-        for(size_t i = 0; i < 17; ++i) {
+        for(size_t i = 0; i < n_feat; ++i) {
             mask[i] = true;
         }
     } else {
@@ -800,7 +762,7 @@ int main(int argc, char* argv[]) {
             float actual_hardness = 1.0f - actual_recall;
             
             auto all_features = extractAllFeatures(lw_metrics, ndc_result, ef_train, results, k);
-            train_all_features.push_back(all_features);
+            train_all_features.push_back(all_features); // 13个features
             train_hardness.push_back(actual_hardness);
             train_recalls.push_back(actual_recall);
         }
@@ -811,6 +773,178 @@ int main(int argc, char* argv[]) {
         
         // Save to file
         saveFeaturesToFile(feature_cache_path, train_all_features, train_hardness, train_recalls);
+        
+        delete[] train_query;
+        delete[] train_gt;
+        
+    } else if(mode == "collect_multi_ef") {
+        // Mode 1.5: Collect features with multiple efSearch values (100-2000, step 100)
+        // For each query, collect 20 data points with different efSearch values
+        // Compute g(q) = max(0, R_max(q) - R_ef(q)) where R_max is oracle recall (efSearch=2000)
+        // OPTIMIZED: Parallel processing with multiple threads
+        std::cout << "=== Collecting features with multiple efSearch values (PARALLEL) ===" << std::endl;
+        std::cout << "Queries: " << num_train_queries << std::endl;
+        
+        auto train_query = LoadData<float>(train_query_path, train_number, vecdim);
+        auto train_gt = LoadData<int>(train_gt_path, train_number, train_gt_dim);
+        
+        size_t actual_train = std::min(num_train_queries, train_number);
+        
+        // efSearch values: 100, 200, 300, ..., 2000 (20 values)
+        std::vector<size_t> ef_values;
+        for(size_t ef = 100; ef <= 2000; ef += 100) {
+            ef_values.push_back(ef);
+        }
+        
+        // Thread-safe data structures
+        std::vector<std::vector<float>> train_all_features;
+        std::vector<float> train_g_values;
+        std::vector<float> train_recalls;
+        std::vector<float> train_recalls_max;
+        std::mutex data_mutex;
+        
+        // Pre-allocate space (actual_train queries × 20 efSearch values)
+        train_all_features.reserve(actual_train * ef_values.size());
+        train_g_values.reserve(actual_train * ef_values.size());
+        train_recalls.reserve(actual_train * ef_values.size());
+        train_recalls_max.reserve(actual_train * ef_values.size());
+        
+        auto start_time = std::chrono::high_resolution_clock::now();
+        
+        // Step 1: Compute oracle recall (R_max) for each query using efSearch=2000 (parallelized)
+        std::cout << "Step 1: Computing oracle recall (R_max) for each query (parallel)..." << std::endl;
+        std::vector<float> oracle_recalls(actual_train);
+        std::atomic<size_t> oracle_progress{0};
+        
+        const size_t num_threads_oracle = std::min(actual_train, (size_t)512);  // Use up to 512 threads
+        const size_t queries_per_thread_oracle = (actual_train + num_threads_oracle - 1) / num_threads_oracle;
+        
+        std::vector<std::thread> oracle_workers;
+        for(size_t t = 0; t < num_threads_oracle; ++t) {
+            oracle_workers.emplace_back([&, t]() {
+                size_t start_idx = t * queries_per_thread_oracle;
+                size_t end_idx = std::min(start_idx + queries_per_thread_oracle, actual_train);
+                
+                for(size_t i = start_idx; i < end_idx; ++i) {
+                    auto query_data = train_query + i * vecdim;
+                    auto gt = train_gt + i * train_gt_dim;
+                    
+                    size_t ndc = 0;
+                    auto [results, ndc_result, lw_metrics] = hnsw_base->searchKnnWithLightweightMetrics(
+                        query_data, k, 2000, ndc, 0.2f);  // Use efSearch=2000 for oracle
+                    
+                    float oracle_recall = CalculateRecall(results, gt, k);
+                    oracle_recalls[i] = oracle_recall;
+                    
+                    size_t processed = oracle_progress.fetch_add(1) + 1;
+                    if(processed % 10000 == 0) {
+                        std::cout << "  Oracle recall progress: " << processed << "/" << actual_train << std::endl;
+                    }
+                }
+            });
+        }
+        
+        for(auto& worker : oracle_workers) {
+            worker.join();
+        }
+        
+        std::cout << "Step 2: Collecting features with different efSearch values (512 threads parallel)..." << std::endl;
+        
+        // Step 2: Highly optimized parallel processing with work queue
+        // Create work items: (query_idx, ef_value, ef_idx)
+        struct WorkItem {
+            size_t query_idx;
+            size_t ef_value;
+            size_t ef_idx;
+        };
+        
+        std::queue<WorkItem> work_queue;
+        for(size_t i = 0; i < actual_train; ++i) {
+            for(size_t j = 0; j < ef_values.size(); ++j) {
+                work_queue.push({i, ef_values[j], j});
+            }
+        }
+        
+        const size_t total_work_items = work_queue.size();
+        std::mutex queue_mutex;
+        std::atomic<size_t> work_progress{0};
+        
+        // Pre-allocate result storage for efficient merging
+        train_all_features.resize(total_work_items);
+        train_g_values.resize(total_work_items);
+        train_recalls.resize(total_work_items);
+        train_recalls_max.resize(total_work_items);
+        
+        // Use 512 threads for maximum parallelism
+        const size_t num_workers = 512;
+        std::vector<std::thread> workers;
+        
+        std::cout << "  Total work items: " << total_work_items << " (queries × efSearch values)" << std::endl;
+        std::cout << "  Using " << num_workers << " worker threads" << std::endl;
+        
+        for(size_t t = 0; t < num_workers; ++t) {
+            workers.emplace_back([&]() {
+                while(true) {
+                    WorkItem item;
+                    {
+                        std::lock_guard<std::mutex> lock(queue_mutex);
+                        if(work_queue.empty()) break;
+                        item = work_queue.front();
+                        work_queue.pop();
+                    }
+                    
+                    auto query_data = train_query + item.query_idx * vecdim;
+                    auto gt = train_gt + item.query_idx * train_gt_dim;
+                    float R_max = oracle_recalls[item.query_idx];
+                    
+                    size_t ndc = 0;
+                    auto [results, ndc_result, lw_metrics] = hnsw_base->searchKnnWithLightweightMetrics(
+                        query_data, k, item.ef_value, ndc, 0.2f);
+                    
+                    float R_ef = CalculateRecall(results, gt, k);
+                    float g_q = std::max(0.0f, R_max - R_ef);
+                    
+                    auto all_features = extractAllFeatures(lw_metrics, ndc_result, item.ef_value, results, k);
+                    
+                    // Store directly at correct index (no lock needed, each thread writes to different indices)
+                    size_t result_idx = item.query_idx * ef_values.size() + item.ef_idx;
+                    train_all_features[result_idx] = all_features;
+                    train_g_values[result_idx] = g_q;
+                    train_recalls[result_idx] = R_ef;
+                    train_recalls_max[result_idx] = R_max;
+                    
+                    size_t processed = work_progress.fetch_add(1) + 1;
+                    if(processed % 50000 == 0) {
+                        std::cout << "  Feature collection progress: " << processed << "/" << total_work_items 
+                                  << " (" << (processed * 100.0 / total_work_items) << "%)" << std::endl;
+                    }
+                }
+            });
+        }
+        
+        // Wait for all workers
+        for(auto& worker : workers) {
+            worker.join();
+        }
+        
+        auto end_time = std::chrono::high_resolution_clock::now();
+        auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - start_time);
+        std::cout << "Collection time: " << duration.count() << " ms (" << duration.count() / 1000.0 << " seconds)" << std::endl;
+        std::cout << "Total data points: " << train_all_features.size() << std::endl;
+        
+        // Save to file (using g(q) as target instead of hardness)
+        saveFeaturesToFile(feature_cache_path, train_all_features, train_g_values, train_recalls);
+        
+        // Also save R_max for reference
+        std::string max_recall_path = feature_cache_path + ".rmax";
+        std::ofstream max_out(max_recall_path, std::ios::binary);
+        if(max_out) {
+            size_t n_samples = train_recalls_max.size();
+            max_out.write((char*)&n_samples, sizeof(size_t));
+            max_out.write((char*)train_recalls_max.data(), sizeof(float) * n_samples);
+            max_out.close();
+            std::cout << "Saved R_max values to " << max_recall_path << std::endl;
+        }
         
         delete[] train_query;
         delete[] train_gt;
@@ -924,12 +1058,12 @@ int main(int argc, char* argv[]) {
         if(paths.count("best_features_json")) {
             best_mask = parseFeatureCombinationFromJSON(paths["best_features_json"]);
         } else {
-            // Default: use all 17 features (11 base + 6 interactions)
-            best_mask.resize(17, false);
-            for(size_t i = 0; i < 17; ++i) {
+            // Default: use all 13 predictor features (Search Budget + NN Distance + Distance Dynamics)
+            best_mask.resize(feature_names.size(), false);
+            for(size_t i = 0; i < feature_names.size(); ++i) {
                 best_mask[i] = true;
             }
-            std::cout << "Using all 17 features (11 DARTH + 6 interactions)" << std::endl;
+            std::cout << "Using all " << feature_names.size() << " predictor features" << std::endl;
         }
         
         // Get feature names for output

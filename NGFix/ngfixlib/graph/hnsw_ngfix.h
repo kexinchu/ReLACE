@@ -990,6 +990,7 @@ public:
                     ndc += 1;
                 }
             }
+            // early stop 
         }
         max_candidate_set_size = q->get_max_candidate_set_size();
         q->releaseVisitedList();
