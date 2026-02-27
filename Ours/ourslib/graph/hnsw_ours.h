@@ -119,7 +119,8 @@ std::vector<float> extractHardnessFeatures(
     return features;
 }
 
-// Query hardness predictor (using LightGBM model if available)
+// Offline hardness scoring: one search + optional ML predict. Used by test_ours.cc for
+// selecting hardest queries for NGFix optimization. Not on the online search path.
 template<typename T>
 HardnessMetrics DetectHardQuery(HNSW_Ours<T>* searcher, T* query_data, size_t k, size_t ef, size_t dim) {
     HardnessMetrics metrics;
@@ -2488,6 +2489,10 @@ public:
     // Check if hardness predictor is loaded
     bool hasHardnessPredictor() const {
         return hardness_predictor_ != nullptr && hardness_predictor_->isLoaded();
+    }
+    void predictHardnessBatch(const float* features_batch, size_t n_features, size_t n_samples, float* out_predictions) const {
+        if (hardness_predictor_ && hardness_predictor_->isLoaded())
+            hardness_predictor_->predictBatch(features_batch, n_features, n_samples, out_predictions);
     }
 };
 

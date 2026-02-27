@@ -6,79 +6,87 @@
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <cstddef>
 
 namespace ours {
 
-// LightGBM tree node structure
-struct LightGBMNode {
-    int split_feature;      // Feature index to split on (-1 for leaf)
-    float threshold;        // Split threshold
-    int left_child;         // Left child index (-1 if leaf)
-    int right_child;        // Right child index (-1 if leaf)
-    float leaf_value;       // Leaf value (only valid if split_feature == -1)
-    bool is_leaf() const { return split_feature == -1; }
-};
+/**
+ * LightGBM GBDT predictor for deployment and CPU inference only.
+ * Supports models from Models/models/gbdt.py (e.g. n_estimators=2000, num_leaves=2048, learning_rate=0.05).
+ * No training; load from file and predict only.
+ * Optional CPU core limit via setNumThreads() for inference.
+ *
+ * Load format: .txt only (LightGBM native text format). Joblib (.joblib) is Python pickle and
+ * cannot be read by C++; export from Python first:
+ *   import joblib; m = joblib.load("model_gbdt.joblib"); m.booster_.save_model("model_gbdt.txt")
+ */
 
-// LightGBM tree structure
+// Tree stored in LightGBM-style arrays for cache-friendly traversal
 struct LightGBMTree {
-    std::vector<LightGBMNode> nodes;
-    
-    // Predict for a single sample
-    float predict(const std::vector<float>& features) const {
-        if(nodes.empty()) return 0.0f;
-        
-        int node_idx = 0;
-        while(!nodes[node_idx].is_leaf()) {
-            const auto& node = nodes[node_idx];
-            if(node.split_feature < 0 || node.split_feature >= (int)features.size()) {
-                // Invalid feature index, return 0
-                return 0.0f;
-            }
-            
-            if(features[node.split_feature] <= node.threshold) {
-                node_idx = node.left_child;
-            } else {
-                node_idx = node.right_child;
-            }
-            
-            if(node_idx < 0 || node_idx >= (int)nodes.size()) {
-                // Invalid node index, return 0
-                return 0.0f;
-            }
+    std::vector<int> split_feature;   // [0..num_internal-1]
+    std::vector<float> threshold;
+    std::vector<int> left_child;     // >=0 internal index, <0 leaf (~idx = leaf_value index)
+    std::vector<int> right_child;
+    std::vector<float> leaf_value;   // [0..num_leaves-1]
+
+    size_t num_internal() const { return split_feature.size(); }
+    bool empty() const { return leaf_value.empty(); }
+
+    // Single-sample prediction (inline-friendly)
+    float predict(const float* features, size_t n_features) const {
+        if (leaf_value.size() == 1u) return leaf_value[0];
+        int node = 0;
+        while (node >= 0) {
+            int f = split_feature[node];
+            if (f < 0 || (size_t)f >= n_features) return 0.0f;
+            float v = features[f];
+            node = (v <= threshold[node]) ? left_child[node] : right_child[node];
         }
-        
-        return nodes[node_idx].leaf_value;
+        return leaf_value[~node];
+    }
+
+    float predict(const std::vector<float>& features) const {
+        return predict(features.data(), features.size());
     }
 };
 
-// LightGBM predictor class
 class LightGBMPredictor {
 public:
-    LightGBMPredictor() : shrinkage_(0.1f), num_trees_(0) {}
-    
-    // Load model from file
+    LightGBMPredictor() : shrinkage_(0.1f), num_trees_(0), max_threads_(0) {}
+
+    // Load model from file (LightGBM native text or legacy 5-column format)
     bool loadFromFile(const std::string& model_path);
-    
-    // Predict hardness for given features
+
+    // Optional: limit inference to at most n CPU cores (0 = use default / all)
+    void setNumThreads(int n) { max_threads_ = n; }
+    int getNumThreads() const { return max_threads_; }
+
+    // Single-sample prediction
     float predict(const std::vector<float>& features) const;
-    
-    // Check if model is loaded
+    float predict(const float* features, size_t n_features) const;
+
+    // Batch prediction (optional threading when setNumThreads > 0)
+    void predictBatch(const std::vector<float>& features_batch, size_t n_features, size_t n_samples,
+                      std::vector<float>& out_predictions) const;
+    void predictBatch(const float* features_batch, size_t n_features, size_t n_samples,
+                      float* out_predictions) const;
+
     bool isLoaded() const { return !trees_.empty(); }
-    
-    // Get number of trees
     size_t numTrees() const { return num_trees_; }
-    
+    size_t numFeatures() const { return num_features_; }
+
 private:
     std::vector<LightGBMTree> trees_;
     float shrinkage_;
     size_t num_trees_;
-    
-    // Parse a single tree from model file
-    bool parseTree(std::istream& is, LightGBMTree& tree);
-    
-    // Parse a single node from model file
-    bool parseNode(const std::string& line, LightGBMNode& node);
+    size_t num_features_{0};
+    int max_threads_{0};
+
+    // When legacy parser stops on "Tree=" or "shrinkage=", puts that line into next_line for caller
+    bool parseTreeLegacy(std::istream& is, LightGBMTree& tree, std::string* next_line);
+    bool parseTreeLightGBM(std::istream& is, LightGBMTree& tree, float& tree_shrinkage);
+    bool parseLightGBMArray(const std::string& value, std::vector<int>& out);
+    bool parseLightGBMArray(const std::string& value, std::vector<float>& out);
 };
 
 } // namespace ours
-

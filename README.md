@@ -508,3 +508,17 @@
 |LAION-10M|https://www.kaggle.com/datasets/romainbeaumont/laion400m|Cosine|Text,Image|
 |WebVid-2.5M|https://github.com/matchyc/RoarGraph/blob/main/prepare_data.sh|Cosine|Text,Video|
 |MainSearch-11.2M|https://zenodo.org/records/17257137|InnerProduct|Text,Image|
+
+
+
+### 执行
+cd /workspace/OOD-ANNS/Ours/build/test
+./test_ours --base_index_path /workspace/OOD-ANNS/data/Text2Image10M/partial_rebuild.index \
+  --train_query_path /workspace/OOD-ANNS/data/comparison_10M/query.test.8M.fbin \
+  --train_gt_path /workspace/OOD-ANNS/data/comparison_10M/query.gt.8M.bin \
+  --additional_vector_path /workspace/OOD-ANNS/data/comparison_10M/query.test.8M.fbin \
+  --metric ip_float \
+  --result_dir /workspace/OOD-ANNS/Results/Text2Image-10M \
+  --K 100 \
+  --duration_minutes 2 \
+  --hardness_model_path /workspace/OOD-ANNS/Models/model_path/t2i-10M-v4/model_gbdt.txt

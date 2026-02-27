@@ -117,13 +117,12 @@ PerformanceBreakdown MeasureNGFixOptimized(
     
     // 4. Add edges to graph
     auto add_start = std::chrono::high_resolution_clock::now();
-    size_t ts = index->current_timestamp.fetch_add(1);
+    index->current_timestamp.fetch_add(1);
     size_t mex = index->getMEX();
     for(auto [u, vs] : new_edges) {
         std::unique_lock <std::shared_mutex> lock(index->getNodeLock(u));
         for(auto [v, eh] : vs) {
             index->Graph[u].add_ngfix_neighbors(v, eh, mex);
-            index->added_edges[u].push_back({u, v, eh, ts});
         }
     }
     auto add_end = std::chrono::high_resolution_clock::now();

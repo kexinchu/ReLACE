@@ -169,15 +169,16 @@ void TestLazyDelete(HNSW_Ours<float>* index,
     // Track pending nodes count
     std::vector<size_t> pending_nodes_counts;
     
-    // Start lazy delete
-    index->StartLazyDelete(epoch_duration_ms, page_num);
+    // Start pending delete (sets epoch/page params) then lazy delete
+    index->StartPendingDelete(epoch_duration_ms, page_num);
+    index->StartLazyDelete();
     
     // Wait for first epoch to mark some nodes as pending
     // This ensures we have pending nodes in DRAM before starting queries
     std::this_thread::sleep_for(std::chrono::milliseconds(epoch_duration_ms + 100));
     
     // Get initial stats to see pending nodes
-    auto initial_stats = index->GetLazyDeleteStats();
+    auto initial_stats = index->GetPendingDeleteStats();
     std::cout << "  Initial pending nodes: " << initial_stats.num_nodes_with_pending_deletes 
               << " with " << initial_stats.total_pending_edges << " additional edges" << std::endl;
     
@@ -188,7 +189,7 @@ void TestLazyDelete(HNSW_Ours<float>* index,
         auto query_start = std::chrono::high_resolution_clock::now();
         
         // Check pending nodes count and in-serve edges before query
-        auto stats_before = index->GetLazyDeleteStats();
+        auto stats_before = index->GetPendingDeleteStats();
         size_t pending_nodes_before = stats_before.num_nodes_with_pending_deletes;
         size_t in_serve_edges_before = stats_before.total_in_serve_edges;
         
@@ -199,7 +200,7 @@ void TestLazyDelete(HNSW_Ours<float>* index,
         double query_time = std::chrono::duration_cast<std::chrono::microseconds>(query_end - query_start).count() / 1000.0;
         
         // Check if we hit any pending nodes by comparing in-serve edges count
-        auto stats_after = index->GetLazyDeleteStats();
+        auto stats_after = index->GetPendingDeleteStats();
         size_t in_serve_edges_after = stats_after.total_in_serve_edges;
         
         // If in-serve edges increased, it means we accessed pending nodes and recorded edges
@@ -313,7 +314,7 @@ void TestLazyDelete(HNSW_Ours<float>* index,
     
     
     // Get lazy delete stats
-    auto lazy_stats = index->GetLazyDeleteStats();
+    auto lazy_stats = index->GetPendingDeleteStats();
     stats.total_nodes_marked = lazy_stats.num_nodes_with_pending_deletes;
     stats.total_edges_removed = 0;  // Will be updated after cleanup
     
