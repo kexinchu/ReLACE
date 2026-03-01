@@ -96,10 +96,17 @@ std::queue<HardnessQueueItem> hardness_feature_queue;
 
 // Calculate recall
 float CalculateRecall(const std::vector<std::pair<float, id_t>>& results, int* gt, size_t k, bool debug = false) {
+    if(gt == nullptr || k == 0) return 0.0f;
     std::unordered_set<id_t> gt_set;
+    size_t valid_gt = 0;
     for(size_t i = 0; i < k; ++i) {
-        gt_set.insert(gt[i]);
+        int g = gt[i];
+        if(g >= 0) {
+            gt_set.insert(static_cast<id_t>(g));
+            valid_gt++;
+        }
     }
+    if(valid_gt == 0) return 0.0f;
     
     size_t acc = 0;
     for(const auto& p : results) {
@@ -109,7 +116,7 @@ float CalculateRecall(const std::vector<std::pair<float, id_t>>& results, int* g
         }
     }
     
-    float recall = (float)acc / k;
+    float recall = (float)acc / (float)valid_gt;
     
     // Debug output for first few queries
     static std::atomic<size_t> debug_count{0};
@@ -133,9 +140,11 @@ float CalculateRecall(const std::vector<std::pair<float, id_t>>& results, int* g
 }
 
 // Test thread: QPS=1000 search + QPS=140 insert；extract test informations(latency, recall.)
+// gt_dim: number of GT elements per query row (stride for train_gt); when loaded from file may differ from k
 void TestThread(HNSW_Ours<float>* index,
                 float* train_queries,
                 int* train_gt,
+                size_t gt_dim,
                 float* additional_vectors,
                 size_t num_train_queries,
                 size_t num_additional_vectors,
@@ -144,8 +153,8 @@ void TestThread(HNSW_Ours<float>* index,
                 size_t ef_search) {
     
     std::mt19937 rng(std::chrono::steady_clock::now().time_since_epoch().count());
-    std::uniform_int_distribution<size_t> query_dist(0, num_train_queries - 1);
-    std::uniform_int_distribution<size_t> vector_dist(0, num_additional_vectors - 1);
+    std::uniform_int_distribution<size_t> query_dist(0, num_train_queries >0 ? num_train_queries - 1 : 0);
+    std::uniform_int_distribution<size_t> vector_dist(0, num_additional_vectors >0 ? num_additional_vectors - 1 : 0);
     
     // Rate control: 125 QPS per thread (8 threads = 1000 QPS total) + 126 QPS insert total + 14 QPS delete total (9:1 ratio)
     // Insert and delete are distributed across 8 threads
@@ -170,13 +179,19 @@ void TestThread(HNSW_Ours<float>* index,
             now - last_search_time).count() / 1000.0;
         
         if(search_elapsed >= search_interval_ms) {
+            // Skip search if no training queries (avoids out-of-bounds access)
+            if (num_train_queries == 0) {
+                last_search_time = std::chrono::steady_clock::now();
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
+                continue;
+            }
             // Perform search
             size_t q_idx = query_dist(rng);
             float* query_data = train_queries + q_idx * vecdim;
-            int* gt = train_gt + q_idx * k;
+            int* gt = train_gt + q_idx * gt_dim;
             
             try {
-                auto search_start = std::chrono::high_resolution_clock::now();
+                auto t0 = std::chrono::high_resolution_clock::now();
                 size_t ndc = 0;
                 std::vector<std::pair<float, id_t>> results;
                 if (index->hasHardnessPredictor()) {
@@ -184,6 +199,7 @@ void TestThread(HNSW_Ours<float>* index,
                         query_data, k, ef_search, ndc, 0.2f);
                     results = res;
                     ndc = ndc_out;
+                    auto t1 = std::chrono::high_resolution_clock::now();
                     std::vector<float> features = extractHardnessFeatures<float>(lw_metrics, ndc, ef_search, results, k);
                     {
                         std::lock_guard<std::mutex> lock(hardness_queue_mutex);
@@ -194,16 +210,31 @@ void TestThread(HNSW_Ours<float>* index,
                             hardness_feature_queue.push(std::move(item));
                         }
                     }
+                    auto t2 = std::chrono::high_resolution_clock::now();
+                    static std::atomic<size_t> latency_sample_count{0};
+                    static std::atomic<double> sum_search_ms{0}, sum_feature_queue_ms{0};
+                    double search_ms = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count() / 1000.0;
+                    double feature_queue_ms = std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1).count() / 1000.0;
+                    sum_search_ms.store(sum_search_ms.load() + search_ms);
+                    sum_feature_queue_ms.store(sum_feature_queue_ms.load() + feature_queue_ms);
+                    size_t c = latency_sample_count.fetch_add(1) + 1;
+                    if (c % 5000 == 0) {
+                        std::cout << "[Latency breakdown] last " << c << " searches: avg search="
+                                  << (sum_search_ms.load() / c) << " ms, avg feature+queue="
+                                  << (sum_feature_queue_ms.load() / c) << " ms" << std::endl;
+                    }
                 } else {
                     results = index->searchKnn(query_data, k, ef_search, ndc);
                 }
                 auto search_end = std::chrono::high_resolution_clock::now();
 
                 double latency_ms = std::chrono::duration_cast<std::chrono::microseconds>(
-                    search_end - search_start).count() / 1000.0;
+                    search_end - t0).count() / 1000.0;
 
-                int* gt = train_gt + q_idx * k;
-                float recall = CalculateRecall(results, gt, k, false);
+                size_t recall_k = std::min(k, gt_dim);
+                static std::atomic<size_t> recall_debug_count{0};
+                bool recall_debug = (recall_debug_count.fetch_add(1) < 5);
+                float recall = CalculateRecall(results, gt, recall_k, recall_debug);
 
                 {
                     std::lock_guard<std::mutex> lock(stats_mutex);
@@ -235,8 +266,11 @@ void TestThread(HNSW_Ours<float>* index,
         
         if(insert_elapsed >= insert_interval_ms) {
             // Perform insert - use additional vectors (should never be nullptr due to validation)
-            if(additional_vectors == nullptr) {
-                std::cerr << "[INSERT ERROR] Additional vectors not available! This should not happen." << std::endl;
+            if(additional_vectors == nullptr || num_additional_vectors == 0) {
+                if (additional_vectors == nullptr)
+                    std::cerr << "[INSERT ERROR] Additional vectors not available! This should not happen." << std::endl;
+                last_insert_time = std::chrono::steady_clock::now();
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
                 continue;
             }
             
@@ -579,9 +613,11 @@ void HardnessRepairThread(HNSW_Ours<float>* index,
 }
 
 // Fallback: when no hardness predictor, use recall-based heap and NGFix with train_gt
+// gt_dim: number of GT elements per query row (stride for train_gt)
 void ConnectivityEnhancementThread(HNSW_Ours<float>* index,
                                     float* train_queries,
                                     int* train_gt,
+                                    size_t gt_dim,
                                     size_t num_train_queries,
                                     size_t vecdim,
                                     size_t k,
@@ -686,11 +722,12 @@ void ConnectivityEnhancementThread(HNSW_Ours<float>* index,
                         if(q_idx >= num_train_queries) continue;
                         
                         float* query_data = train_queries + q_idx * vecdim;
-                        int* gt = train_gt + q_idx * k;
+                        int* gt = train_gt + q_idx * gt_dim;
+                        size_t nq = std::min(k, gt_dim);
                         
                         try {
                             // Use NGFix to enhance connectivity for this hard query
-                            index->NGFixOptimized(query_data, gt, k, k);
+                            index->NGFixOptimized(query_data, gt, nq, nq);
                             atomic_processed_count.fetch_add(1);
                         } catch(...) {
                             // Ignore errors
@@ -779,8 +816,11 @@ void AdaptiveParamsThread(HNSW_Ours<float>* index, const std::string& result_fil
         return row;
     };
     
-    // Wait for first adjustment interval before making adjustments
-    std::this_thread::sleep_for(std::chrono::minutes(ADJUSTMENT_INTERVAL_MINUTES));
+    // Wait for first adjustment interval (wake every 1s to check stop_test to avoid hang on join)
+    for(int m = 0; m < ADJUSTMENT_INTERVAL_MINUTES * 60 && !stop_test.load(); ++m) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+    if(stop_test.load()) { std::cout << "[AdaptiveParamsThread] Stopped" << std::endl; return; }
     
     while(!stop_test.load()) {
         if(stop_test.load()) break;
@@ -792,7 +832,8 @@ void AdaptiveParamsThread(HNSW_Ours<float>* index, const std::string& result_fil
         std::ifstream in(result_file);
         if(!in.is_open()) {
             std::cerr << "[AdaptiveParamsThread] Warning: Cannot open result file: " << result_file << std::endl;
-            std::this_thread::sleep_for(std::chrono::minutes(ADJUSTMENT_INTERVAL_MINUTES));
+            for(int m = 0; m < ADJUSTMENT_INTERVAL_MINUTES * 60 && !stop_test.load(); ++m)
+                std::this_thread::sleep_for(std::chrono::seconds(1));
             continue;
         }
         
@@ -809,7 +850,8 @@ void AdaptiveParamsThread(HNSW_Ours<float>* index, const std::string& result_fil
         if(lines.size() < ANALYSIS_WINDOW_MINUTES) {
             std::cout << "[AdaptiveParamsThread] Not enough data yet (" << lines.size() 
                       << " minutes, need " << ANALYSIS_WINDOW_MINUTES << ")" << std::endl;
-            std::this_thread::sleep_for(std::chrono::minutes(ADJUSTMENT_INTERVAL_MINUTES));
+            for(int m = 0; m < ADJUSTMENT_INTERVAL_MINUTES * 60 && !stop_test.load(); ++m)
+                std::this_thread::sleep_for(std::chrono::seconds(1));
             continue;
         }
         
@@ -825,7 +867,8 @@ void AdaptiveParamsThread(HNSW_Ours<float>* index, const std::string& result_fil
         
         if(current_stats.empty()) {
             std::cout << "[AdaptiveParamsThread] Not enough data points" << std::endl;
-            std::this_thread::sleep_for(std::chrono::minutes(ADJUSTMENT_INTERVAL_MINUTES));
+            for(int m = 0; m < ADJUSTMENT_INTERVAL_MINUTES * 60 && !stop_test.load(); ++m)
+                std::this_thread::sleep_for(std::chrono::seconds(1));
             continue;
         }
         
@@ -939,14 +982,16 @@ void AdaptiveParamsThread(HNSW_Ours<float>* index, const std::string& result_fil
         
         std::cout << std::endl;
         
-        // Wait for next adjustment interval
-        std::this_thread::sleep_for(std::chrono::minutes(ADJUSTMENT_INTERVAL_MINUTES));
+        // Wait for next adjustment interval (wake every 1s to check stop_test)
+        for(int m = 0; m < ADJUSTMENT_INTERVAL_MINUTES * 60 && !stop_test.load(); ++m) {
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
     }
     
     std::cout << "[AdaptiveParamsThread] Stopped" << std::endl;
 }
 
-// Statistics collection thread: collect stats every minute
+// Statistics collection thread: collect stats every minute (wake every 1s to check stop_test to avoid hang on join)
 void StatisticsThread(HNSW_Ours<float>* index,
                       size_t vecdim,
                       size_t k,
@@ -957,9 +1002,10 @@ void StatisticsThread(HNSW_Ours<float>* index,
     size_t minute_count = 0;
     
     while(!stop_test.load()) {
-        std::this_thread::sleep_for(std::chrono::minutes(1));
-        
-        if(stop_test.load()) break;
+        for(int i = 0; i < 60; ++i) {
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            if(stop_test.load()) return;
+        }
         
         minute_count++;
         auto now = std::chrono::steady_clock::now();
@@ -993,6 +1039,18 @@ void StatisticsThread(HNSW_Ours<float>* index,
         double avg_ndc = sum_ndc / query_count;
         double avg_latency = sum_latency / query_count;
         
+        // Latency percentiles (over search queries in this minute)
+        std::vector<double> latencies;
+        latencies.reserve(query_count);
+        for(const auto& result : current_results) {
+            latencies.push_back(result.latency_ms);
+        }
+        std::sort(latencies.begin(), latencies.end());
+        size_t p95_idx = (query_count > 1) ? (size_t)((query_count - 1) * 0.95) : 0;
+        size_t p99_idx = (query_count > 1) ? (size_t)((query_count - 1) * 0.99) : 0;
+        double latency_p95_ms = latencies[p95_idx];
+        double latency_p99_ms = latencies[p99_idx];
+        
         MinuteStats stats;
         stats.query_count = query_count;
         stats.avg_recall = avg_recall;
@@ -1005,12 +1063,13 @@ void StatisticsThread(HNSW_Ours<float>* index,
         // Get current index size
         size_t current_index_size = index->n.load();
         
-        // Print statistics
+        // Print statistics (all metrics below are over queries that participated in search this minute)
         std::cout << "\n=== Minute " << minute_count << " Statistics ===" << std::endl;
-        std::cout << "Query count: " << query_count << std::endl;
-        std::cout << "Average recall: " << std::fixed << std::setprecision(4) << avg_recall << std::endl;
-        std::cout << "Average NDC: " << std::fixed << std::setprecision(2) << avg_ndc << std::endl;
-        std::cout << "Average latency (ms): " << std::fixed << std::setprecision(2) << avg_latency << std::endl;
+        std::cout << "Search query count: " << query_count << std::endl;
+        std::cout << "Search queries recall (avg): " << std::fixed << std::setprecision(4) << avg_recall << std::endl;
+        std::cout << "Search queries NDC (avg): " << std::fixed << std::setprecision(2) << avg_ndc << std::endl;
+        std::cout << "Search latency (ms): mean=" << std::fixed << std::setprecision(2) << avg_latency
+                  << ", p95=" << latency_p95_ms << ", p99=" << latency_p99_ms << std::endl;
         std::cout << "Total searches: " << total_searches.load() << std::endl;
         std::cout << "Total inserts (attempted): " << total_inserts.load() << std::endl;
         std::cout << "Successful inserts: " << successful_inserts.load() << std::endl;
@@ -1032,6 +1091,8 @@ void StatisticsThread(HNSW_Ours<float>* index,
                 << avg_recall << ","
                 << avg_ndc << ","
                 << avg_latency << ","
+                << latency_p95_ms << ","
+                << latency_p99_ms << ","
                 << total_searches.load() << ","
                 << total_inserts.load() << ","
                 << successful_inserts.load() << ","
@@ -1137,6 +1198,21 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
         }
         
         std::cout << "Loaded " << actual_train_number << " GT entries, dimension: " << train_gt_dim << std::endl;
+        if(actual_train_number > 0 && train_gt_dim > 0) {
+            std::cout << "  First GT row (first 5 IDs): ";
+            for(size_t i = 0; i < std::min((size_t)5, train_gt_dim); ++i) std::cout << train_gt[i] << " ";
+            std::cout << std::endl;
+        }
+        auto qbase = train_query_path.find_last_of("/\\");
+        auto gbase = train_gt_path.find_last_of("/\\");
+        std::string qname = (qbase != std::string::npos) ? train_query_path.substr(qbase + 1) : train_query_path;
+        std::string gname = (gbase != std::string::npos) ? train_gt_path.substr(gbase + 1) : train_gt_path;
+        bool q_is_test = (qname.find("test") != std::string::npos);
+        bool g_is_train = (gname.find("train") != std::string::npos);
+        if(q_is_test && g_is_train) {
+            std::cerr << "WARNING: Query file looks like TEST set (\"" << qname << "\") but GT file looks like TRAIN set (\"" << gname << "\"). "
+                      << "Recall will be wrong unless GT was computed for the same queries. Use a GT file that matches your query file (e.g. query.gt.8M.bin for query.test.8M.fbin)." << std::endl;
+        }
         std::cout << std::endl;
     } else {
         // Generate GT if not provided
@@ -1187,8 +1263,15 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
         std::cout << std::endl;
     }
     
-    // Update train_number to actual used
+    // Update train_number to actual used; gt_dim = valid GT elements per row (file: train_gt_dim, generated: k)
     train_number = actual_train_number;
+    size_t gt_dim = (train_gt_path.empty() ? k : train_gt_dim);
+    if (train_number == 0) {
+        std::cerr << "ERROR: No training queries (train_number == 0). Cannot run test." << std::endl;
+        delete[] train_query;
+        if (train_gt) delete[] train_gt;
+        return 1;
+    }
     
     float* additional_vectors = nullptr;
     
@@ -1261,7 +1344,7 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
     
     // Calculate required capacity: ensure enough for test duration
     // 126 QPS insert = 126 * 60 = 7560 inserts per minute
-    size_t inserts_needed = duration_minutes * 60 * 126;  // Total inserts in test duration
+    size_t inserts_needed = (duration_minutes + 1) * 60 * 126;  // Total inserts in test duration
     size_t target_max = 12000000;  // Minimum target capacity
     size_t required_max = current_n + inserts_needed + 500000;  // Add 500K buffer for safety
     
@@ -1289,7 +1372,7 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
     std::string result_file = result_dir + "/" + result_file_name;
     std::ofstream out(result_file);
     if(out.is_open()) {
-        out << "timestamp,query_count,avg_recall,avg_ndc,avg_latency_ms,total_searches,total_inserts,successful_inserts,failed_inserts,total_deletes,successful_deletes,failed_deletes,index_size\n";
+        out << "timestamp,query_count,avg_recall,avg_ndc,avg_latency_ms,latency_p95_ms,latency_p99_ms,total_searches,total_inserts,successful_inserts,failed_inserts,total_deletes,successful_deletes,failed_deletes,index_size\n";
         out.close();
     }
     
@@ -1373,7 +1456,7 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
     if (index->hasHardnessPredictor()) {
         repair_thread = std::thread(HardnessRepairThread, index, vecdim, k);
     } else {
-        repair_thread = std::thread(ConnectivityEnhancementThread, index, train_query, train_gt, train_number, vecdim, k, ef_search);
+        repair_thread = std::thread(ConnectivityEnhancementThread, index, train_query, train_gt, gt_dim, train_number, vecdim, k, ef_search);
     }
     
     std::thread adaptive_params_thread(AdaptiveParamsThread, index, result_file);
@@ -1411,7 +1494,7 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
     const size_t num_test_threads = 8;  // 8 threads * 125 QPS = 1000 QPS total
     std::vector<std::thread> test_threads;
     for(size_t i = 0; i < num_test_threads; ++i) {
-        test_threads.emplace_back(TestThread, index, train_query, train_gt, additional_vectors,
+        test_threads.emplace_back(TestThread, index, train_query, train_gt, gt_dim, additional_vectors,
                            train_number, additional_number, vecdim, k, ef_search);
     }
     
@@ -1436,8 +1519,11 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
     std::cout << "Stopping lazy delete mechanism..." << std::endl;
     index->StopLazyDelete(true);  // Wait for cleanup to complete
     
-    // Wait for threads
-    // Join all test threads
+    // Get final index state before deleting index
+    size_t final_index_size = index->n.load();
+    size_t index_size_increase = final_index_size - initial_index_size;
+    
+    // Wait for threads (StatisticsThread and AdaptiveParamsThread now wake every 1s, so join completes quickly)
     for(auto& t : test_threads) {
         t.join();
     }
@@ -1446,10 +1532,6 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
     adaptive_params_thread.join();
     
     delete index;
-    
-    // Get final index state
-    size_t final_index_size = index->n.load();
-    size_t index_size_increase = final_index_size - initial_index_size;
     
     std::cout << "\n=== Test Complete ===" << std::endl;
     std::cout << "Total searches: " << total_searches.load() << std::endl;

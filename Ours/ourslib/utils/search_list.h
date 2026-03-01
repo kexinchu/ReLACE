@@ -360,6 +360,11 @@ class Search_QuadHeap : public SearchList {
             return result;
         }
 
+        // Copy only .first (distance) of each element to out; avoids full pair copy for get_worst_topk_dist
+        void copy_distances_to(float* out) const {
+            for(size_t i = 0; i < sz; ++i) out[i] = data[i].first;
+        }
+
     private: 
         void heapify_up(size_t idx) {
             while (idx > 0) {
@@ -475,25 +480,17 @@ public:
         return -best_cand.first; // Negate because candidate_set stores -dist
     }
     
-    // Get worst distance in top-k
+    // Get worst distance in top-k (k-th smallest among top_candidates). O(L) via nth_element; reuses thread_local buffer.
     virtual float get_worst_topk_dist(size_t k) {
-        if(top_candidates.size() < k) {
+        size_t sz = top_candidates.size();
+        if(sz < k) {
             return std::numeric_limits<float>::max();
         }
-        auto elements = top_candidates.get_all_elements();
-        if(elements.size() < k) {
-            return std::numeric_limits<float>::max();
-        }
-        std::vector<float> distances;
-        distances.reserve(elements.size());
-        for(const auto& elem : elements) {
-            distances.push_back(elem.first);
-        }
-        std::sort(distances.begin(), distances.end());
-        if(distances.size() >= k) {
-            return distances[k - 1];
-        }
-        return std::numeric_limits<float>::max();
+        static thread_local std::vector<float> dist_buf;
+        if(dist_buf.size() < sz) dist_buf.resize(sz);
+        top_candidates.copy_distances_to(dist_buf.data());
+        std::nth_element(dist_buf.begin(), dist_buf.begin() + (k - 1), dist_buf.begin() + sz);
+        return dist_buf[k - 1];
     }
 
     virtual std::vector<std::pair<float, id_t> > get_result(size_t k) {

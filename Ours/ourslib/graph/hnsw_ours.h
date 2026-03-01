@@ -14,7 +14,10 @@
 #include <unordered_set>
 #include <thread>
 #include <chrono>
+#include <mutex>
+#include <iomanip>
 #include <array>
+#include <xmmintrin.h>
 #include "node.h"
 #include "../utils/search_list.h"
 #include "../utils/visited_list.h"
@@ -60,9 +63,9 @@ std::vector<float> extractHardnessFeatures(
     // Search Budget
     float nef = (float)efSearch;
     float ndis = (float)ndc;
-    float nstep = (float)metrics.S;
-    float ninsert = (float)metrics.insert_count;
-    float nexpand = (float)metrics.expand_count;
+    float nstep = (float)metrics.nstep;
+    float ninsert = (float)metrics.ninsert;
+    float nexpand = (float)metrics.nexpand;
     features.push_back(nef);
     features.push_back(ndis);
     features.push_back(nstep);
@@ -140,12 +143,17 @@ HardnessMetrics DetectHardQuery(HNSW_Ours<T>* searcher, T* query_data, size_t k,
         // Predict hardness using LightGBM model
         metrics.hardness_score = searcher->hardness_predictor_->predict(features);
     } else {
-        // Fallback: Calculate hardness score based on lightweight metrics
-        // Higher r_visit, lower r_early, larger top1_last1_diff indicate harder queries
+        // Fallback: hardness from nstep/ef and top1-last1 distance spread from results
         float hardness_score = 0.0f;
-        if(lw_metrics.S > 0) {
-            hardness_score = lw_metrics.r_visit * (1.0f - lw_metrics.r_early) + 
-                             (lw_metrics.top1_last1_diff > 0 ? lw_metrics.top1_last1_diff * 0.1f : 0.0f);
+        if(lw_metrics.nstep > 0 && ef > 0) {
+            float r_visit = (float)lw_metrics.nstep / ef;
+            float top1_last1 = 0.0f;
+            if(results.size() >= k) {
+                top1_last1 = results[k-1].first - results[0].first;
+            } else if(results.size() >= 2) {
+                top1_last1 = results.back().first - results[0].first;
+            }
+            hardness_score = r_visit * 0.5f + (top1_last1 > 0 ? top1_last1 * 0.1f : 0.0f);
         }
         metrics.hardness_score = hardness_score;
     }
@@ -1778,6 +1786,9 @@ public:
             }
             std::pair<float, id_t> current_node_pair = q->get_next_id();
             id_t current_node_id = current_node_pair.second;
+            if(current_node_id < max_elements && current_node_id < Graph.size()) {
+                _mm_prefetch((const char*)&Graph[current_node_id], _MM_HINT_T0);
+            }
 
             float candidate_dist = -current_node_pair.first;
             bool flag_stop_search;
@@ -1799,10 +1810,9 @@ public:
                 UpdateNodeAccessTime(current_node_id);
             }
             
-            // Reduce CleanupEdgesToDeletedNodes call frequency
-            // Only call every 20 nodes to reduce overhead (increased from 10 to 20)
+            // Reduce CleanupEdgesToDeletedNodes call frequency (every 50 to save ~0.1ms in "other")
             static thread_local size_t cleanup_counter = 0;
-            if(lazy_delete_enabled_cached && (cleanup_counter++ % 20 == 0)) {
+            if(lazy_delete_enabled_cached && (cleanup_counter++ % 50 == 0)) {
                 CleanupEdgesToDeletedNodes(current_node_id);
             }
             
@@ -1835,9 +1845,22 @@ public:
                     continue;
                 }
                 
-                // Prefetch next candidate's visited status early
+                // Prefetch next candidate's visited status and vector data to reduce cache misses in getQueryDist
                 if(i < st + sz - 1) {
                     q->prefetch_visited_list(outs[i+1]);
+                    id_t next_id = outs[i + 1];
+                    if(next_id < max_elements) {
+                        const char* data_ptr = vecdata + next_id * size_per_element + 1;
+                        _mm_prefetch(data_ptr, _MM_HINT_T0);
+                        _mm_prefetch(data_ptr + 64, _MM_HINT_T0);
+                        _mm_prefetch(data_ptr + 128, _MM_HINT_T0);
+                        _mm_prefetch(data_ptr + 256, _MM_HINT_T0);
+                        _mm_prefetch(data_ptr + 320, _MM_HINT_T0);
+                        _mm_prefetch(data_ptr + 384, _MM_HINT_T0);
+                        if(next_id < Graph.size()) {
+                            _mm_prefetch((const char*)&Graph[next_id], _MM_HINT_T0);
+                        }
+                    }
                 }
                 
                 if (!q->is_visited(candidate_id)) {
@@ -1864,20 +1887,13 @@ public:
         return res;
     }
 
-    // Lightweight metrics structure (same as NGFix)
+    // Lightweight metrics for predictor features (aligned with collect_features.cc feature_names)
+    // Used to build: nef, ndis, nstep, ninsert, nexpand, dclosest, dfurthest, davg, dvar, dp25, dp50, dp75, d_k
     struct LightweightMetrics {
-        size_t S;                    // Total number of visited nodes (pop operations)
-        float r_visit;               // Visit Budget Usage: S / ef
-        float r_early;               // Early-Convergence Ratio: t_last_improve / S
-        float top1_last1_diff;       // Distance difference: last1_dist - top1_dist (in top-k results)
-        float delta_improve;         // Early-vs-Final Improvement Ratio
-        float d_worst_early;         // Top-k worst distance at early stage
-        float d_worst_final;          // Final top-k worst distance
-        float d_best_cand_final;      // Final priority queue best candidate distance
-        size_t t_last_improve;       // Last step index where d_worst improved
-        size_t insert_count;         // Number of actual insert operations (push calls that succeed)
-        size_t expand_count;         // nexpand: nodes popped from candidate PQ and neighbors visited
-        float d_k;                  // Distance dynamics: top-k distance change in last window
+        size_t nstep;        // S - Search steps (pop operations)
+        size_t ninsert;      // Number of updates in the NN result set (push that succeed)
+        size_t nexpand;      // Nodes popped from candidate PQ and neighbors visited
+        float d_k;           // Distance change in last windows (convergence)
     };
     
     std::tuple<std::vector<std::pair<float, id_t> >, size_t, LightweightMetrics> 
@@ -1898,7 +1914,7 @@ public:
         Search_QuadHeap* q = &q0;
         
         if(entry_point >= max_elements || entry_point >= node_locks.size()) {
-            LightweightMetrics empty_metrics = {0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0, 0, 0, 0.0f};
+            LightweightMetrics empty_metrics = {0, 0, 0, 0.0f};
             return std::make_tuple(std::vector<std::pair<float, id_t>>(), 0, empty_metrics);
         }
         
@@ -1907,11 +1923,9 @@ public:
         q->set_visited(entry_point);
         
         LightweightMetrics metrics;
-        metrics.t_last_improve = 0;
-        metrics.d_worst_early = std::numeric_limits<float>::max();
-        metrics.d_worst_final = std::numeric_limits<float>::max();
-        metrics.d_best_cand_final = std::numeric_limits<float>::max();
-        metrics.expand_count = 0;
+        metrics.nstep = 0;
+        metrics.ninsert = 0;
+        metrics.nexpand = 0;
         metrics.d_k = 0.0f;
         
         float d_worst_prev = std::numeric_limits<float>::max();
@@ -1921,20 +1935,31 @@ public:
         const size_t window_step = std::max((size_t)1, (size_t)20);
         float d_worst_prev_window = std::numeric_limits<float>::max();
         float d_worst_last_window = std::numeric_limits<float>::max();
+        size_t last_improvement_hop = 0;  // for early termination when top-k radius stable
+        const size_t early_term_no_improvement_hops = 300;  // stop if no d_worst improvement (tune: 100=fast/low recall, 200=balance ~5ms/0.99)
         
         ndc = 1;
+        // Sample metrics every N hops to match searchKnn latency (~5ms); fewer calls = less overhead
+        const size_t metrics_sample_step = 50;
+        float d_worst_cached = std::numeric_limits<float>::max();
         
         while (!q->is_empty()) {
             if (hop > hop_limit) {
                 break;
             }
             
-            float d_worst_current = q->get_worst_topk_dist(k);
-            float d_best_cand_current = q->get_best_candidate_dist();
+            if (hop % metrics_sample_step == 0) {
+                d_worst_cached = q->get_worst_topk_dist(k);
+            }
+            float d_worst_current = d_worst_cached;
             
             if(d_worst_current < d_worst_prev - eps) {
-                metrics.t_last_improve = hop;
                 d_worst_prev = d_worst_current;
+                last_improvement_hop = hop;
+            }
+            
+            if(hop > S_0 && (hop - last_improvement_hop) >= early_term_no_improvement_hops) {
+                break;  // early termination: top-k radius stable, save ~0.3-0.5ms
             }
             
             if(hop > 0 && (hop % window_step) == 0 && d_worst_current < std::numeric_limits<float>::max()) {
@@ -1944,25 +1969,21 @@ public:
             
             if(!early_stage_captured && hop >= S_0) {
                 if(d_worst_current < std::numeric_limits<float>::max()) {
-                    metrics.d_worst_early = d_worst_current;
                     early_stage_captured = true;
                 }
             }
             
             std::pair<float, id_t> current_node_pair = q->get_next_id();
             id_t current_node_id = current_node_pair.second;
+            if(current_node_id < max_elements && current_node_id < Graph.size()) {
+                _mm_prefetch((const char*)&Graph[current_node_id], _MM_HINT_T0);
+            }
 
             float candidate_dist = -current_node_pair.first;
             float dist_bound = q->get_dist_bound();
             bool flag_stop_search = candidate_dist > dist_bound;
 
             if (flag_stop_search) {
-                float current_best = q->get_best_candidate_dist();
-                if(current_best < std::numeric_limits<float>::max()) {
-                    metrics.d_best_cand_final = current_best;
-                } else {
-                    metrics.d_best_cand_final = candidate_dist;
-                }
                 break;
             }
             
@@ -1986,10 +2007,9 @@ public:
                 is_pending = is_pending_node(current_node_id);
             }
             
-            // Reduce CleanupEdgesToDeletedNodes call frequency
-            // Only call every 20 nodes to reduce overhead (increased from 10 to 20)
+            // Reduce CleanupEdgesToDeletedNodes call frequency (every 50 to save ~0.1ms in "other")
             static thread_local size_t cleanup_counter = 0;
-            if(lazy_delete_enabled_cached && (cleanup_counter++ % 20 == 0)) {
+            if(lazy_delete_enabled_cached && (cleanup_counter++ % 50 == 0)) {
                 CleanupEdgesToDeletedNodes(current_node_id);
             }
             
@@ -2013,6 +2033,19 @@ public:
                 
                 if(i < st + sz - 1) {
                     q->prefetch_visited_list(outs[i+1]);
+                    id_t next_id = outs[i + 1];
+                    if(next_id < max_elements) {
+                        const char* data_ptr = vecdata + next_id * size_per_element + 1;
+                        _mm_prefetch(data_ptr, _MM_HINT_T0);
+                        _mm_prefetch(data_ptr + 64, _MM_HINT_T0);
+                        _mm_prefetch(data_ptr + 128, _MM_HINT_T0);
+                        _mm_prefetch(data_ptr + 256, _MM_HINT_T0);
+                        _mm_prefetch(data_ptr + 320, _MM_HINT_T0);
+                        _mm_prefetch(data_ptr + 384, _MM_HINT_T0);
+                        if(next_id < Graph.size()) {
+                            _mm_prefetch((const char*)&Graph[next_id], _MM_HINT_T0);
+                        }
+                    }
                 }
                 if (!q->is_visited(candidate_id)) {
                     q->set_visited(candidate_id);
@@ -2041,52 +2074,20 @@ public:
         
         auto res = q->get_result(k);
         
+        metrics.nstep = hop;
+        metrics.nexpand = hop;
+        metrics.ninsert = q->insert_count;
+        
+        float d_worst_final = std::numeric_limits<float>::max();
         if(res.size() >= k) {
-            metrics.d_worst_final = res[k - 1].first;
+            d_worst_final = res[k - 1].first;
         } else if(!res.empty()) {
-            metrics.d_worst_final = res.back().first;
+            d_worst_final = res.back().first;
         }
-        
-        if(metrics.d_best_cand_final >= std::numeric_limits<float>::max()) {
-            metrics.d_best_cand_final = q->get_best_candidate_dist();
-            if(metrics.d_best_cand_final >= std::numeric_limits<float>::max()) {
-                metrics.d_best_cand_final = metrics.d_worst_final;
-            }
-        }
-        
-        if(!early_stage_captured && metrics.d_worst_final < std::numeric_limits<float>::max()) {
-            metrics.d_worst_early = metrics.d_worst_final;
-        }
-        
-        metrics.S = hop;
-        metrics.expand_count = hop;
-        metrics.r_visit = (ef > 0) ? (float)metrics.S / ef : 0.0f;
-        metrics.r_early = (metrics.S > 0) ? (float)metrics.t_last_improve / metrics.S : 0.0f;
-        metrics.insert_count = q->insert_count;  // Get insert count from search queue
-        // d_k: distance change in last window (d_worst at last window boundary -> final)
-        if(d_worst_last_window < std::numeric_limits<float>::max() && metrics.d_worst_final < std::numeric_limits<float>::max()) {
-            metrics.d_k = metrics.d_worst_final - d_worst_last_window;
-        } else if(metrics.d_worst_final < std::numeric_limits<float>::max() && metrics.d_worst_early < std::numeric_limits<float>::max()) {
-            metrics.d_k = metrics.d_worst_final - metrics.d_worst_early;
-        }
-        
-        if(!res.empty()) {
-            float top1_dist = res[0].first;
-            float last1_dist;
-            if(res.size() >= k) {
-                last1_dist = res[k - 1].first;
-            } else {
-                last1_dist = res.back().first;
-            }
-            metrics.top1_last1_diff = last1_dist - top1_dist;
-        } else {
-            metrics.top1_last1_diff = 0.0f;
-        }
-        
-        if(metrics.d_worst_early + eps > 0) {
-            metrics.delta_improve = (metrics.d_worst_early - metrics.d_worst_final) / (metrics.d_worst_early + eps);
-        } else {
-            metrics.delta_improve = 0.0f;
+        if(d_worst_last_window < std::numeric_limits<float>::max() && d_worst_final < std::numeric_limits<float>::max()) {
+            metrics.d_k = d_worst_final - d_worst_last_window;
+        } else if(d_worst_final < std::numeric_limits<float>::max() && d_worst_prev < std::numeric_limits<float>::max()) {
+            metrics.d_k = d_worst_final - d_worst_prev;
         }
         
         q->releaseVisitedList();

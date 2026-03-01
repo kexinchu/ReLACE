@@ -509,14 +509,23 @@
 |WebVid-2.5M|https://github.com/matchyc/RoarGraph/blob/main/prepare_data.sh|Cosine|Text,Video|
 |MainSearch-11.2M|https://zenodo.org/records/17257137|InnerProduct|Text,Image|
 
+| Component   | ms (avg)   | Share | Notes |
+|------------|------------|-------|--------|
+| **dist**   | ~6.7–7.2   | ~60%  | `getQueryDist` (SIMD already; bottleneck = memory latency) |
+| **other**  | ~2.3–2.6   | ~21%  | Loop, visited list, prefetch, branches |
+| **heap_push** | ~0.58–0.71 | ~6%  | QuadHeap push + possible top_candidates trim |
+| **neighbors** | ~0.52–0.71 | ~5%  | `getNeighbors` (pointer + metadata; cache-bound) |
+| **lock**    | ~0.34–0.43 | ~3%  | Per-node `shared_lock` |
+| **heap_pop**  | ~0.12–0.15 | ~1%  | `get_next_id` |
+| **get_worst** | ~0.11–0.13 | ~1%  | Sampled every 50 hops |
 
 
 ### 执行
 cd /workspace/OOD-ANNS/Ours/build/test
 ./test_ours --base_index_path /workspace/OOD-ANNS/data/Text2Image10M/partial_rebuild.index \
   --train_query_path /workspace/OOD-ANNS/data/comparison_10M/query.test.8M.fbin \
-  --train_gt_path /workspace/OOD-ANNS/data/comparison_10M/query.gt.8M.bin \
-  --additional_vector_path /workspace/OOD-ANNS/data/comparison_10M/query.test.8M.fbin \
+  --train_gt_path /workspace/OOD-ANNS/data/comparison_10M/train.gt.8M.bin \
+  --additional_vector_path /workspace/OOD-ANNS/data/Text2Image10M/base.additional.10M.fbin \
   --metric ip_float \
   --result_dir /workspace/OOD-ANNS/Results/Text2Image-10M \
   --K 100 \

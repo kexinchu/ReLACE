@@ -55,7 +55,7 @@
 
 ### 9.4 前台：TestThread
 
-单线程内按时间间隔交替执行 **Search、Insert、Delete**，保证总 QPS 与比例（如 1000 / 126 / 14，插入:删除≈9:1）：
+单线程内按时间间隔交替执行 **Search、Insert、Delete**，保证总 QPS：
 
 - **Search**：每 `search_interval_ms`（如 1000/125≈8ms）一次；随机选 query，若**已加载 hardness predictor** 则调用 `searchKnnWithLightweightMetrics`，提取 13 维特征并入队 `hardness_feature_queue`（含 query 向量），否则仅 `searchKnn`。计算 recall、ndc、latency，写入 `query_results_buffer`。
 - **Insert**：每 `insert_interval_ms` 一次；从 `next_global_insert_id` 原子取新 ID，从 additional_vectors 随机取向量，调用 `InsertPoint`；成功则入队 `inserted_ids_queue` 供后续删除，并对插入得到的 search 结果做 **NGFixOptimized**（用插入时的 top-k 候选增强连通性）。
