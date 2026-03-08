@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <set>
 #include <sys/stat.h>
+#include <xmmintrin.h>
 
 namespace ours {
 
@@ -152,6 +153,17 @@ void* SSDStorage::GetVectorData(id_t node_id) {
     
     size_t offset = node_id * size_per_element_ + 1;  // +1 for delete flag
     return (char*)vector_mmap_ + offset;
+}
+
+void SSDStorage::PrefetchVector(id_t node_id) {
+    if(node_id >= max_elements_ || vector_mmap_ == nullptr) return;
+    const char* p = (const char*)vector_mmap_ + node_id * size_per_element_ + 1;
+    _mm_prefetch(p, _MM_HINT_T0);
+    _mm_prefetch(p + 64, _MM_HINT_T0);
+    _mm_prefetch(p + 128, _MM_HINT_T0);
+    _mm_prefetch(p + 256, _MM_HINT_T0);
+    _mm_prefetch(p + 320, _MM_HINT_T0);
+    _mm_prefetch(p + 384, _MM_HINT_T0);
 }
 
 void SSDStorage::SetVectorData(id_t node_id, const void* data) {

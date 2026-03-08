@@ -40,6 +40,9 @@ public:
     // Get vector data (with caching)
     void* GetVectorData(id_t node_id);
     
+    // Prefetch vector data into CPU cache (for search latency; no-op if node_id out of range)
+    void PrefetchVector(id_t node_id);
+    
     // Set vector data (marks page as dirty)
     void SetVectorData(id_t node_id, const void* data);
     

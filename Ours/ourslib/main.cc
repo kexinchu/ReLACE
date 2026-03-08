@@ -21,6 +21,8 @@
 #include <algorithm>
 #include <functional>
 #include <sstream>
+#include <pthread.h>
+#include <sched.h>
 
 using namespace ours;
 
@@ -29,24 +31,28 @@ namespace HyperParams {
     // Search / index
     const size_t k = 100;
     const size_t ef_search = 1000;
-    const size_t ef_repair = 2000;           // efSearch for repair (max)
-    const size_t repair_topk = 100;          // top-k NN for graph repair
+    const size_t ef_repair = 2000;           // efSearch for repair (live search to find current NN)
+    const size_t repair_topk = 200;          // repair top-N hardest queries per interval [800]
     // Throughput
     const double search_qps_total = 1000.0;
     const double insert_qps_total = 126.0;
     const double delete_qps_total = 14.0;
     const size_t num_search_threads = 8;
     // Hardness + repair (background)
-    const size_t hardness_heap_size = 100;   // keep top N hardest queries
+    const size_t hardness_heap_size = 1000;  // keep top N hardest queries
     const size_t hardness_queue_max = 10000; // cap feature queue size
     const size_t batch_predict_size = 64;    // batch size for predictor
-    const int repair_interval_sec = 1;       // run repair every N seconds
+    const int repair_interval_sec = 1;       // run repair every N seconds (int, must not be fractional)
+    const size_t repair_num_threads = 4;     // parallel NGFix worker threads (pinned to separate CPU cores)
     // Pending delete
-    const size_t epoch_duration_ms = 3000;
-    const size_t pending_delete_page_num_init = 8;
+    const size_t epoch_duration_ms = 5000;
+    const size_t pending_delete_page_num_init = 1;
     // Warm-up
     const int warmup_sec = 60;
     const size_t warmup_queries = 1000;
+    // CPU affinity: pin repair/scoring thread to this core (-1 = no pinning)
+    // Override at runtime via --repair_cpu_core (e.g. 8, 24, 40) when running multiple experiments
+    int repair_cpu_core = 8;
 }
 // =====================================================
 
@@ -89,7 +95,7 @@ std::vector<MinuteStats> minute_stats;
 // Queue for background hardness prediction (off critical path)
 struct HardnessQueueItem {
     std::vector<float> features;  // 13 floats
-    std::vector<float> query_vec;
+    size_t query_idx;             // index in train_queries for GT lookup
 };
 std::mutex hardness_queue_mutex;
 std::queue<HardnessQueueItem> hardness_feature_queue;
@@ -152,7 +158,11 @@ void TestThread(HNSW_Ours<float>* index,
                 size_t k,
                 size_t ef_search) {
     
-    std::mt19937 rng(std::chrono::steady_clock::now().time_since_epoch().count());
+    // Each thread gets a unique seed: time XOR thread-id hash, so all 8 threads
+    // sample independently and cover the full query distribution without correlation.
+    size_t rng_seed = std::chrono::steady_clock::now().time_since_epoch().count()
+                      ^ std::hash<std::thread::id>{}(std::this_thread::get_id());
+    std::mt19937 rng(rng_seed);
     std::uniform_int_distribution<size_t> query_dist(0, num_train_queries >0 ? num_train_queries - 1 : 0);
     std::uniform_int_distribution<size_t> vector_dist(0, num_additional_vectors >0 ? num_additional_vectors - 1 : 0);
     
@@ -206,7 +216,7 @@ void TestThread(HNSW_Ours<float>* index,
                         if (hardness_feature_queue.size() < HyperParams::hardness_queue_max) {
                             HardnessQueueItem item;
                             item.features = std::move(features);
-                            item.query_vec.assign(query_data, query_data + vecdim);
+                            item.query_idx = q_idx;
                             hardness_feature_queue.push(std::move(item));
                         }
                     }
@@ -526,81 +536,164 @@ void TestThread(HNSW_Ours<float>* index,
     }
 }
 
-// Background thread: drain feature queue -> batch predict hardness -> maintain heap of hardest -> periodic repair (ef=2000, top-100 NN)
-// Single background thread; predictor runs off critical path.
-void HardnessRepairThread(HNSW_Ours<float>* index,
-                          size_t vecdim,
-                          size_t k) {
+// Shared repair heap (protected by mutex) between scoring and repair threads.
+struct RepairHeapItem { float score; size_t query_idx; };
+auto repair_heap_cmp = [](const RepairHeapItem& a, const RepairHeapItem& b) { return a.score > b.score; };
+using RepairHeap = std::priority_queue<RepairHeapItem, std::vector<RepairHeapItem>, decltype(repair_heap_cmp)>;
+std::mutex repair_heap_mutex;
+RepairHeap g_repair_heap(repair_heap_cmp);
+
+// Scoring thread: drain hardness_feature_queue → predict → push to g_repair_heap.
+// Runs independently from repair so scoring never stalls while repair is working.
+void HardnessScoringThread(HNSW_Ours<float>* index,
+                           size_t vecdim,
+                           int thread_id,
+                           int cpu_core) {
     const size_t n_features = 13;
-    const size_t ef_repair = HyperParams::ef_repair;
-    const size_t repair_topk = HyperParams::repair_topk;
-    const size_t heap_size = HyperParams::hardness_heap_size;
-    const size_t batch_size = HyperParams::batch_predict_size;
-    const int interval_sec = HyperParams::repair_interval_sec;
+    const size_t batch_size = HyperParams::batch_predict_size; // 64
+    const size_t heap_size  = HyperParams::hardness_heap_size; // 1000
 
-    std::cout << "[HardnessRepairThread] Started (queue->batch predict->heap, repair every " << interval_sec << "s, ef_repair=" << ef_repair << ", topk=" << repair_topk << ")" << std::endl;
+    // Pin to dedicated CPU core
+    if (cpu_core >= 0) {
+        cpu_set_t cpuset;
+        CPU_ZERO(&cpuset);
+        CPU_SET(cpu_core, &cpuset);
+        pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &cpuset);
+    }
 
-    // Min-heap: keep top heap_size hardest (highest score). Top of heap = smallest of the N = evict when new score > top
-    using HeapItem = std::pair<float, std::vector<float>>;
-    auto cmp = [](const HeapItem& a, const HeapItem& b) { return a.first > b.first; };
-    std::priority_queue<HeapItem, std::vector<HeapItem>, decltype(cmp)> hardness_heap(cmp);
+    std::cout << "[HardnessScoringThread-" << thread_id << "] Started (batch=" << batch_size
+              << ", heap=" << heap_size << ", core=" << cpu_core << ")" << std::endl;
 
     std::vector<float> flat_features;
     std::vector<float> pred_scores;
+    std::vector<size_t> query_idx_batch;
+    size_t scoring_log_count = 0;
 
     while (!stop_test.load()) {
-        auto cycle_start = std::chrono::steady_clock::now();
-
-        // 2.1 Drain queue, batch predict, feed heap
         flat_features.clear();
         pred_scores.clear();
-        std::vector<std::vector<float>> query_vecs_batch;
+        query_idx_batch.clear();
         {
             std::lock_guard<std::mutex> lock(hardness_queue_mutex);
             size_t to_take = std::min(hardness_feature_queue.size(), batch_size);
             for (size_t i = 0; i < to_take && !hardness_feature_queue.empty(); ++i) {
                 HardnessQueueItem item = std::move(hardness_feature_queue.front());
                 hardness_feature_queue.pop();
-                if (item.features.size() != n_features || item.query_vec.size() != vecdim) continue;
+                if (item.features.size() != n_features) continue;
                 for (float f : item.features) flat_features.push_back(f);
-                query_vecs_batch.push_back(std::move(item.query_vec));
+                query_idx_batch.push_back(item.query_idx);
             }
         }
-        if (!query_vecs_batch.empty() && index->hasHardnessPredictor()) {
-            pred_scores.resize(query_vecs_batch.size());
-            index->predictHardnessBatch(flat_features.data(), n_features, query_vecs_batch.size(), pred_scores.data());
-            for (size_t i = 0; i < query_vecs_batch.size(); ++i) {
-                float score = pred_scores[i];
-                if (hardness_heap.size() < heap_size) {
-                    hardness_heap.push({score, std::move(query_vecs_batch[i])});
-                } else if (score > hardness_heap.top().first) {
-                    hardness_heap.pop();
-                    hardness_heap.push({score, std::move(query_vecs_batch[i])});
+        if (!query_idx_batch.empty() && index->hasHardnessPredictor()) {
+            pred_scores.resize(query_idx_batch.size());
+            auto t_pred_start = std::chrono::high_resolution_clock::now();
+            index->predictHardnessBatch(flat_features.data(), n_features, query_idx_batch.size(), pred_scores.data());
+            auto t_pred_end = std::chrono::high_resolution_clock::now();
+            double pred_ms = std::chrono::duration_cast<std::chrono::microseconds>(t_pred_end - t_pred_start).count() / 1000.0;
+            size_t pushed = 0;
+            {
+                std::lock_guard<std::mutex> lock(repair_heap_mutex);
+                for (size_t i = 0; i < query_idx_batch.size(); ++i) {
+                    float score = 1.0f - pred_scores[i];  // 原始model输出是 pred_score[i] = recall，这里转换为hardness [1-hardness]
+                    RepairHeapItem hi{score, query_idx_batch[i]};
+                    if (g_repair_heap.size() < heap_size) {
+                        g_repair_heap.push(std::move(hi));
+                        pushed++;
+                    } else if (score > g_repair_heap.top().score) {
+                        g_repair_heap.pop();
+                        g_repair_heap.push(std::move(hi));
+                        pushed++;
+                    }
                 }
+            }
+            scoring_log_count++;
+            if (scoring_log_count % 100 == 0) {
+                std::cout << "[ScoringDiag-" << thread_id << "] cycle=" << scoring_log_count
+                          << " drained=" << query_idx_batch.size()
+                          << " pred_ms=" << pred_ms
+                          << " pushed=" << pushed
+                          << " heap=" << g_repair_heap.size() << std::endl;
             }
         }
 
-        // 2.2–2.3 Periodically consume heap: search with ef_repair, get top repair_topk NN, then graph repair
-        if (!hardness_heap.empty() && !stop_test.load()) {
-            std::vector<HeapItem> to_repair;
-            size_t n_repair = std::min(hardness_heap.size(), repair_topk);
-            for (size_t i = 0; i < n_repair && !hardness_heap.empty(); ++i) {
-                HeapItem item = hardness_heap.top();
-                hardness_heap.pop();
-                to_repair.push_back(std::move(item));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    std::cout << "[HardnessScoringThread-" << thread_id << "] Stopped" << std::endl;
+}
+
+// Repair thread: periodically drain g_repair_heap, use static GT + 8 parallel workers for NGFix.
+void HardnessRepairThread(HNSW_Ours<float>* index,
+                          float* train_queries,
+                          int* train_gt,
+                          size_t gt_dim,
+                          size_t num_train_queries,
+                          size_t vecdim,
+                          size_t k) {
+    const size_t repair_topk  = HyperParams::repair_topk;      // 800
+    const int    interval_sec = HyperParams::repair_interval_sec; // 1
+
+    std::cout << "[HardnessRepairThread] Started (repair top-" << repair_topk
+              << ", static GT, 8 parallel workers)" << std::endl;
+
+    size_t total_repaired = 0;
+    static size_t repair_log_count = 0;
+
+    while (!stop_test.load()) {
+        auto cycle_start = std::chrono::steady_clock::now();
+
+        // Drain heap under lock
+        std::vector<RepairHeapItem> to_repair;
+        {
+            std::lock_guard<std::mutex> lock(repair_heap_mutex);
+            size_t n_repair = std::min(g_repair_heap.size(), repair_topk);
+            for (size_t i = 0; i < n_repair && !g_repair_heap.empty(); ++i) {
+                to_repair.push_back(g_repair_heap.top());
+                g_repair_heap.pop();
             }
-            for (HeapItem& item : to_repair) {
-                if (stop_test.load()) break;
-                try {
-                    size_t ndc = 0;
-                    auto results = index->searchKnn(item.second.data(), k, ef_repair, ndc);
-                    size_t nn_count = std::min(results.size(), repair_topk);
-                    if (nn_count < 10) continue;
-                    std::vector<int> nn_ids(nn_count);
-                    for (size_t j = 0; j < nn_count; ++j) nn_ids[j] = static_cast<int>(results[j].second);
-                    index->NGFixOptimized(item.second.data(), nn_ids.data(), nn_count, nn_count);
-                } catch (...) {}
+        }
+
+        if (!to_repair.empty() && !stop_test.load()) {
+            // Parallel processing with 8 worker threads (like ConnectivityEnhancementThread)
+            const size_t num_workers = std::min(to_repair.size(), (size_t)8);
+            const size_t queries_per_worker = (to_repair.size() + num_workers - 1) / num_workers;
+            std::vector<std::thread> workers;
+            std::atomic<size_t> atomic_repaired{0};
+
+            for (size_t t = 0; t < num_workers; ++t) {
+                workers.emplace_back([&, t]() {
+                    // Pin each worker to its own CPU core
+                    if (HyperParams::repair_cpu_core >= 0) {
+                        cpu_set_t cpuset;
+                        CPU_ZERO(&cpuset);
+                        CPU_SET(HyperParams::repair_cpu_core + 2 + static_cast<int>(t), &cpuset);
+                        pthread_setaffinity_np(pthread_self(), sizeof(cpu_set_t), &cpuset);
+                    }
+
+                    size_t start_idx = t * queries_per_worker;
+                    size_t end_idx = std::min(start_idx + queries_per_worker, to_repair.size());
+                    for (size_t i = start_idx; i < end_idx; ++i) {
+                        if (stop_test.load()) break;
+                        size_t q_idx = to_repair[i].query_idx;
+                        if (q_idx >= num_train_queries) continue;
+                        float* query_data = train_queries + q_idx * vecdim;
+                        int* gt = train_gt + q_idx * gt_dim;
+                        size_t nq = std::min(k, gt_dim);
+                        try {
+                            index->NGFixOptimized(query_data, gt, nq, nq);
+                            atomic_repaired.fetch_add(1);
+                        } catch (...) {}
+                    }
+                });
             }
+            for (auto& w : workers) w.join();
+            total_repaired += atomic_repaired.load();
+        }
+
+        // Log repair stats every 10 intervals
+        repair_log_count++;
+        if (repair_log_count % 10 == 0 && total_repaired > 0) {
+            std::cout << "[HardnessRepairThread] total_repaired=" << total_repaired
+                      << ", this_batch=" << to_repair.size() << std::endl;
         }
 
         auto cycle_end = std::chrono::steady_clock::now();
@@ -609,7 +702,7 @@ void HardnessRepairThread(HNSW_Ours<float>* index,
         if (sleep_ms > 0)
             std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
     }
-    std::cout << "[HardnessRepairThread] Stopped" << std::endl;
+    std::cout << "[HardnessRepairThread] Stopped (total_repaired=" << total_repaired << ")" << std::endl;
 }
 
 // Fallback: when no hardness predictor, use recall-based heap and NGFix with train_gt
@@ -1131,6 +1224,8 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
             paths["result_file"] = argv[++i];
         if(arg == "--hardness_model_path" && i + 1 < argc)
             paths["hardness_model_path"] = argv[++i];
+        if(arg == "--repair_cpu_core" && i + 1 < argc)
+            paths["repair_cpu_core"] = argv[++i];
     }
 
     // Default values
@@ -1139,11 +1234,13 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
     std::string train_gt_path = paths["train_gt_path"];
     std::string additional_vector_path = paths["additional_vector_path"];
     std::string result_dir = paths.count("result_dir") ? paths["result_dir"] : "./data/runtime_update_test";
-    std::string result_file_name = paths.count("result_file") ? paths["result_file"] : "runtime_update_results_adaptive_params.csv";
+    std::string result_file_name = paths.count("result_file") ? paths["result_file"] : "runtime_update_results_adaptive_params_ours.csv";
     std::string metric_str = paths.count("metric") ? paths["metric"] : "ip_float";
     size_t k = paths.count("K") ? std::stoi(paths["K"]) : HyperParams::k;
     size_t duration_minutes = paths.count("duration_minutes") ? std::stoi(paths["duration_minutes"]) : 60;
     size_t ef_search = HyperParams::ef_search;
+    if (paths.count("repair_cpu_core"))
+        HyperParams::repair_cpu_core = std::stoi(paths["repair_cpu_core"]);
 
     std::cout << "=== Runtime Update End-to-End Test ===" << std::endl;
     std::cout << "Base index: " << base_index_path << std::endl;
@@ -1451,10 +1548,14 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
     std::cout << "Initializing index structures, warming up CPU cache, memory allocator, etc." << std::endl;
     std::cout << "No query/insert/delete operations during warm-up." << std::endl;
     
-    // Start background thread: hardness-based repair (queue->predict->heap->repair) or fallback recall-based
+    // Start background threads: scoring (queue->predict->heap) + repair (heap->NGFix parallel)
+    std::thread scoring_thread_1, scoring_thread_2;
     std::thread repair_thread;
     if (index->hasHardnessPredictor()) {
-        repair_thread = std::thread(HardnessRepairThread, index, vecdim, k);
+        int base_core = HyperParams::repair_cpu_core;
+        scoring_thread_1 = std::thread(HardnessScoringThread, index, vecdim, 0, base_core);
+        scoring_thread_2 = std::thread(HardnessScoringThread, index, vecdim, 1, base_core >= 0 ? base_core + 1 : -1);
+        repair_thread = std::thread(HardnessRepairThread, index, train_query, train_gt, gt_dim, train_number, vecdim, k);
     } else {
         repair_thread = std::thread(ConnectivityEnhancementThread, index, train_query, train_gt, gt_dim, train_number, vecdim, k, ef_search);
     }
@@ -1528,6 +1629,8 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
         t.join();
     }
     repair_thread.join();
+    if (scoring_thread_1.joinable()) scoring_thread_1.join();
+    if (scoring_thread_2.joinable()) scoring_thread_2.join();
     stats_thread.join();
     adaptive_params_thread.join();
     

@@ -706,9 +706,37 @@ public:
                     candidates.push_back({getDist(candidate_id, neighbor_id) , candidate_id});
                 }
                 std::sort(candidates.begin(), candidates.end());
-                auto neighbors = getNeighborsByHeuristic(candidates, M0);
+                auto selected = getNeighborsByHeuristic(candidates, M0);
 
-                Graph[neighbor_id].replace_base_graph_neighbors(neighbors);
+                // Evicted neighbors: candidates not selected into base area.
+                // Try to salvage them into the ngfix (additional) area with eh=0 (lowest priority).
+                // This preserves connectivity that would otherwise be permanently lost.
+                // If ngfix area is full, add_ngfix_neighbors will evict the lowest-eh edge to make room,
+                // or reject this edge if its eh=0 is lower than the minimum existing eh.
+                {
+                    // Build a set of selected ids for O(1) lookup
+                    std::unordered_set<id_t> selected_set;
+                    selected_set.reserve(selected.size());
+                    for (auto& [_, sid] : selected) selected_set.insert(sid);
+
+                    // Also collect current ngfix ids to avoid duplicates
+                    auto* nb_ptr = Graph[neighbor_id].get_neighbors();
+                    uint8_t ngfix_cap = GET_NGFIX_CAPACITY((uint8_t*)nb_ptr);
+                    uint8_t ngfix_sz  = GET_NGFIX_SZ((uint8_t*)nb_ptr);
+                    std::unordered_set<id_t> ngfix_set;
+                    ngfix_set.reserve(ngfix_sz);
+                    for (int ni = ngfix_cap - ngfix_sz + 1; ni <= (int)ngfix_cap; ++ni) {
+                        ngfix_set.insert(nb_ptr[ni]);
+                    }
+
+                    for (auto& [_, evicted_id] : candidates) {
+                        if (selected_set.count(evicted_id)) continue;   // kept in base area
+                        if (ngfix_set.count(evicted_id))   continue;   // already in ngfix area
+                        Graph[neighbor_id].add_ngfix_neighbors(evicted_id, 0, MEX);
+                    }
+                }
+
+                Graph[neighbor_id].replace_base_graph_neighbors(selected);
             }
         }
         return res;  // Return search results for potential reuse
@@ -1564,18 +1592,21 @@ public:
         
         size_t ts = current_timestamp.fetch_add(1);
         
-        // Use try_lock to avoid blocking search operations
+        // Use timed lock: wait up to 100us for write lock, retry up to 3 times
         for(auto [u, vs] : new_edges) {
-            std::unique_lock <std::shared_mutex> lock(node_locks[u], std::try_to_lock);
-            if(lock.owns_lock()) {
-                // Successfully acquired lock, add edges
-                for(auto [v, eh] : vs) {
-                    Graph[u].add_ngfix_neighbors(v, eh, MEX);
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                std::unique_lock<std::shared_mutex> lock(node_locks[u], std::try_to_lock);
+                if (lock.owns_lock()) {
+                    for(auto [v, eh] : vs) {
+                        Graph[u].add_ngfix_neighbors(v, eh, MEX);
+                    }
+                    break;
                 }
+                // Brief spin before retry
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
             }
-            // If lock not acquired (search is using it), skip this node
         }
-        
+
         // Clear distance cache after processing this query (memory cleanup)
         dist_cache.clear();
     }
@@ -1596,15 +1627,18 @@ public:
         
         size_t ts = current_timestamp.fetch_add(1);
         
-        // Use try_lock to avoid blocking search operations
+        // Use timed lock with retry for original NGFix
         for(auto [u, vs] : new_edges) {
-            std::unique_lock <std::shared_mutex> lock(node_locks[u], std::try_to_lock);
-            if(lock.owns_lock()) {
-                for(auto [v, eh] : vs) {
-                    Graph[u].add_ngfix_neighbors(v, eh, MEX);
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                std::unique_lock<std::shared_mutex> lock(node_locks[u], std::try_to_lock);
+                if (lock.owns_lock()) {
+                    for(auto [v, eh] : vs) {
+                        Graph[u].add_ngfix_neighbors(v, eh, MEX);
+                    }
+                    break;
                 }
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
             }
-            // If lock not acquired, skip this node
         }
     }
 
@@ -1810,17 +1844,15 @@ public:
                 UpdateNodeAccessTime(current_node_id);
             }
             
-            // Reduce CleanupEdgesToDeletedNodes call frequency (every 50 to save ~0.1ms in "other")
-            static thread_local size_t cleanup_counter = 0;
-            if(lazy_delete_enabled_cached && (cleanup_counter++ % 50 == 0)) {
-                CleanupEdgesToDeletedNodes(current_node_id);
-            }
-            
+            // CleanupEdgesToDeletedNodes 需要迁移到write node的时候操作
+
             // Defer is_pending check until we actually need it (inside the loop)
             // This avoids checking for every node when most nodes are not pending
             // We'll check lazily only when we find a candidate that needs to be recorded
-            
-            std::shared_lock <std::shared_mutex> lock(node_locks[current_node_id]);
+
+            // Non-blocking shared_lock: skip this node if a writer holds exclusive lock.
+            std::shared_lock <std::shared_mutex> lock(node_locks[current_node_id], std::try_to_lock);
+            if (!lock.owns_lock()) continue;
             auto [outs, sz, st] = getNeighbors(current_node_id);
             
             // Check is_pending only once per node, and only if pending_delete is enabled
@@ -1845,18 +1877,22 @@ public:
                     continue;
                 }
                 
-                // Prefetch next candidate's visited status and vector data to reduce cache misses in getQueryDist
+                // Prefetch next candidate's visited status and vector data (memory or SSD) to reduce cache misses in getQueryDist
                 if(i < st + sz - 1) {
                     q->prefetch_visited_list(outs[i+1]);
                     id_t next_id = outs[i + 1];
                     if(next_id < max_elements) {
-                        const char* data_ptr = vecdata + next_id * size_per_element + 1;
-                        _mm_prefetch(data_ptr, _MM_HINT_T0);
-                        _mm_prefetch(data_ptr + 64, _MM_HINT_T0);
-                        _mm_prefetch(data_ptr + 128, _MM_HINT_T0);
-                        _mm_prefetch(data_ptr + 256, _MM_HINT_T0);
-                        _mm_prefetch(data_ptr + 320, _MM_HINT_T0);
-                        _mm_prefetch(data_ptr + 384, _MM_HINT_T0);
+                        if(use_ssd_storage_ && ssd_storage_) {
+                            ssd_storage_->PrefetchVector(next_id);
+                        } else {
+                            const char* data_ptr = vecdata + next_id * size_per_element + 1;
+                            _mm_prefetch(data_ptr, _MM_HINT_T0);
+                            _mm_prefetch(data_ptr + 64, _MM_HINT_T0);
+                            _mm_prefetch(data_ptr + 128, _MM_HINT_T0);
+                            _mm_prefetch(data_ptr + 256, _MM_HINT_T0);
+                            _mm_prefetch(data_ptr + 320, _MM_HINT_T0);
+                            _mm_prefetch(data_ptr + 384, _MM_HINT_T0);
+                        }
                         if(next_id < Graph.size()) {
                             _mm_prefetch((const char*)&Graph[next_id], _MM_HINT_T0);
                         }
@@ -1936,7 +1972,7 @@ public:
         float d_worst_prev_window = std::numeric_limits<float>::max();
         float d_worst_last_window = std::numeric_limits<float>::max();
         size_t last_improvement_hop = 0;  // for early termination when top-k radius stable
-        const size_t early_term_no_improvement_hops = 300;  // stop if no d_worst improvement (tune: 100=fast/low recall, 200=balance ~5ms/0.99)
+        const size_t early_term_no_improvement_hops = 500;  // stop if no d_worst improvement (tune: 100=fast/low recall, 200=balance ~5ms/0.99)
         
         ndc = 1;
         // Sample metrics every N hops to match searchKnn latency (~5ms); fewer calls = less overhead
@@ -2007,20 +2043,19 @@ public:
                 is_pending = is_pending_node(current_node_id);
             }
             
-            // Reduce CleanupEdgesToDeletedNodes call frequency (every 50 to save ~0.1ms in "other")
-            static thread_local size_t cleanup_counter = 0;
-            if(lazy_delete_enabled_cached && (cleanup_counter++ % 50 == 0)) {
-                CleanupEdgesToDeletedNodes(current_node_id);
-            }
-            
-            std::shared_lock <std::shared_mutex> lock(node_locks[current_node_id]);
+            // CleanupEdgesToDeletedNodes 需要迁移到write node的时候操作
+
+            // Non-blocking shared_lock: skip this node if a writer (repair/delete) holds
+            // exclusive lock. Skipping an occasional node is acceptable for ANN search.
+            std::shared_lock <std::shared_mutex> lock(node_locks[current_node_id], std::try_to_lock);
+            if (!lock.owns_lock()) continue;
             auto [outs, sz, st] = getNeighbors(current_node_id);
-            
+
             // Early exit if no neighbors to process
             if(sz == 0) {
                 continue;
             }
-            
+
             // Process neighbors - do not skip deleted nodes (they are needed for search path exploration)
             // Deleted nodes will be added to candidate_set but not to top_candidates (handled by push function)
             for (int i = st; i < st + sz; ++i) {
@@ -2035,13 +2070,17 @@ public:
                     q->prefetch_visited_list(outs[i+1]);
                     id_t next_id = outs[i + 1];
                     if(next_id < max_elements) {
-                        const char* data_ptr = vecdata + next_id * size_per_element + 1;
-                        _mm_prefetch(data_ptr, _MM_HINT_T0);
-                        _mm_prefetch(data_ptr + 64, _MM_HINT_T0);
-                        _mm_prefetch(data_ptr + 128, _MM_HINT_T0);
-                        _mm_prefetch(data_ptr + 256, _MM_HINT_T0);
-                        _mm_prefetch(data_ptr + 320, _MM_HINT_T0);
-                        _mm_prefetch(data_ptr + 384, _MM_HINT_T0);
+                        if(use_ssd_storage_ && ssd_storage_) {
+                            ssd_storage_->PrefetchVector(next_id);
+                        } else {
+                            const char* data_ptr = vecdata + next_id * size_per_element + 1;
+                            _mm_prefetch(data_ptr, _MM_HINT_T0);  // load data from memory into the cache hierarchy
+                            _mm_prefetch(data_ptr + 64, _MM_HINT_T0);
+                            _mm_prefetch(data_ptr + 128, _MM_HINT_T0);
+                            _mm_prefetch(data_ptr + 256, _MM_HINT_T0);
+                            _mm_prefetch(data_ptr + 320, _MM_HINT_T0);
+                            _mm_prefetch(data_ptr + 384, _MM_HINT_T0);
+                        }
                         if(next_id < Graph.size()) {
                             _mm_prefetch((const char*)&Graph[next_id], _MM_HINT_T0);
                         }
@@ -2478,11 +2517,15 @@ public:
     }
     
     // Load hardness predictor model
-    bool loadHardnessPredictor(const std::string& model_path) {
+    bool loadHardnessPredictor(const std::string& model_path, size_t max_trees = 100) {
         hardness_predictor_ = std::make_unique<LightGBMPredictor>();
         bool success = hardness_predictor_->loadFromFile(model_path);
         if(!success) {
             hardness_predictor_.reset();
+        } else {
+            hardness_predictor_->setMaxTrees(max_trees);
+            std::cout << "Hardness predictor: using " << hardness_predictor_->numTrees()
+                      << " trees (max_trees=" << max_trees << ")" << std::endl;
         }
         return success;
     }

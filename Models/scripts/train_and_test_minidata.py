@@ -247,12 +247,12 @@ def main():
         )
 
     model_factories = [
-        ("Linear regression", _get_linear),
-        ("Decision tree", _get_tree),
-        ("Random forest", _get_forest),
+        # ("Linear regression", _get_linear),
+        # ("Decision tree", _get_tree),
+        # ("Random forest", _get_forest),
         ("GBDT", _get_gbdt),
-        ("MLP", _get_mlp),
-        ("MLP-Sep", _get_mlp_sep),
+        # ("MLP", _get_mlp),
+        # ("MLP-Sep", _get_mlp_sep),
     ]
 
     results = {}

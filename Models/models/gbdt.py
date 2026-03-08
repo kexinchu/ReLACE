@@ -7,7 +7,7 @@ import lightgbm as lgb
 
 
 def get_gbdt_model(
-    n_estimators=2000, # n_estimators = 200/500/2000
+    n_estimators=200, # n_estimators = 200/500/2000
     max_depth=None,
     learning_rate=0.05,
     min_child_samples=10,

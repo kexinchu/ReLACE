@@ -392,33 +392,58 @@
 - 4. 并发一致性
     - backend thread 写 vs. user thread 读冲突
 
-## End2End 实验结果
-- 2025-12-22
 
-<img src="./pictures/runtime_update_comparison_1222.png" width=1200>
 
-- 2025-12-30
-<img src="./pictures/runtime_update_comparison.png" width=1200>
 
-## 分模块测试
-- query选择：实现相同平均acc下，使用的query数量
-    - predictor 的精度分析
-        - 不同的数据集，下的predictor精度
-    - predictor 的开销分析
-    - insert/update一段时间之后，图变更对predictor的影响
-- 图修复效果分析
-    - insert latency
-    - delete latency
-    - 过期边删除 latency
+
+## 实验安排
 - Overall 开销对比
-    - search performance
-        - QPS vs. recall
-        - NDC vs. recall
+    - 对比 Faiss-IVF, Faiss-HNSW, DiskANN, NGFix, 
+    - OOD 的工作 - 对比的
     - 动态更新下的数据变化
         - recall vs. time
         - latency vs. time
-        - ndc vs. time
-- 计算资源限制
+    - search performance
+        - QPS vs. recall
+    
+    - latency 的std
+    
+    - 2025-12-30
+    <img src="./pictures/runtime_update_comparison.png" width=1200>
+
+- 消融
+    - query选择：实现相同平均acc下，使用的query数量
+        - predictor 的精度分析 
+            - 不同的数据集，下的predictor精度
+        - predictor 的开销分析
+        - insert/update一段时间之后，图变更对predictor的影响 (x轴是时间， y轴是精度/latency)； 标明有数据更新
+
+    - adaptive scheduling: {k, t, m, n}
+        - 固定参数 
+        - adaptive 方法 
+            - repair： 优先保证recall
+            - cleanup： 优化latency
+        - RL 方法
+
+        - x轴是时间，y轴是recall / latency
+
+    - 图修复效果分析
+        - repair latency (修复过程中加边的开销 - 含计算)
+        - delete latency (real deletion 的开销)
+            - lazy delete
+            - hash map / list -> 持续增长 -> 图越来越大
+        - 过期边删除 latency
+
+    - scalbility测试，增减core
+    - 有burst的场景下，是否能够处理
+    
+    
+    - batch size改变的场景 
+    - quake 图4
+    - S: search, U: update, M: maintenance, T: overall total
+
+
+
 
 
 ## predictor 预测选择的特征
@@ -529,5 +554,33 @@ cd /workspace/OOD-ANNS/Ours/build/test
   --metric ip_float \
   --result_dir /workspace/OOD-ANNS/Results/Text2Image-10M \
   --K 100 \
-  --duration_minutes 2 \
+  --duration_minutes 300 \
   --hardness_model_path /workspace/OOD-ANNS/Models/model_path/t2i-10M-v4/model_gbdt.txt
+
+
+### 测试roargraph
+- RoarGraph 是静态索引，不支持数据更新；（不参与比较）
+
+
+### 测试diskann
+./tests/runtime_update_diskann \
+  --base_data_path /workspace/OOD-ANNS/data/Text2Image10M/base.10M.fbin \
+  --diskann_index_path /workspace/OOD-ANNS/data/Text2Image10M/t2i10m_diskann.index \
+  --train_query_path /workspace/OOD-ANNS/data/comparison_10M/query.test.8M.fbin \
+  --train_gt_path /workspace/OOD-ANNS/data/comparison_10M/train.gt.8M.bin \
+  --additional_vector_path /workspace/OOD-ANNS/data/Text2Image10M/base.additional.10M.fbin \
+  --metric ip_float \
+  --result_dir /workspace/OOD-ANNS/Results/Text2Image-10M-DiskANN \
+  --K 100 --duration_minutes 300
+
+
+### 测试 FAISS
+python3 /workspace/RoarGraph/faiss_runtime_test/runtime_test.py \
+  --base_data_path         /workspace/OOD-ANNS/data/Text2Image10M/base.10M.fbin \
+  --additional_vector_path /workspace/OOD-ANNS/data/Text2Image10M/base.additional.10M.fbin \
+  --query_path             /workspace/OOD-ANNS/data/comparison_10M/query.test.8M.fbin \
+  --gt_path                /workspace/OOD-ANNS/data/comparison_10M/test.gt.8M.bin \
+  --metric ip  --hnsw_m 16  --hnsw_efc 500  --ef_search 1000  --K 100 \
+  --duration_minutes 300  --warmup_seconds 60 \
+  --result_dir  /workspace/OOD-ANNS/Results/Text2Image-10M-FAISS \
+  --result_file runtime_faiss_300min.csv

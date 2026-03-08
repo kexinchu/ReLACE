@@ -61,6 +61,16 @@ public:
     void setNumThreads(int n) { max_threads_ = n; }
     int getNumThreads() const { return max_threads_; }
 
+    // Truncate to first n trees (GBDT is additive; first trees contribute most).
+    // Useful when the full model is too large for CPU cache (e.g. 2000×2048-leaf = 82MB).
+    void setMaxTrees(size_t n) {
+        if (n > 0 && n < trees_.size()) {
+            trees_.resize(n);
+            num_trees_ = n;
+            // Log done in loadFromFile caller if needed
+        }
+    }
+
     // Single-sample prediction
     float predict(const std::vector<float>& features) const;
     float predict(const float* features, size_t n_features) const;
