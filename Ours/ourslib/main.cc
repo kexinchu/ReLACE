@@ -32,21 +32,21 @@ namespace HyperParams {
     const size_t k = 100;
     const size_t ef_search = 1000;
     const size_t ef_repair = 2000;           // efSearch for repair (live search to find current NN)
-    const size_t repair_topk = 200;          // repair top-N hardest queries per interval [800]
+    const size_t repair_topk = 400;          // repair top-N hardest queries per interval [800]
     // Throughput
     const double search_qps_total = 1000.0;
     const double insert_qps_total = 126.0;
     const double delete_qps_total = 14.0;
     const size_t num_search_threads = 8;
     // Hardness + repair (background)
-    const size_t hardness_heap_size = 1000;  // keep top N hardest queries
+    const size_t hardness_heap_size = repair_topk;  // keep top N hardest queries
     const size_t hardness_queue_max = 10000; // cap feature queue size
     const size_t batch_predict_size = 64;    // batch size for predictor
     const int repair_interval_sec = 1;       // run repair every N seconds (int, must not be fractional)
     const size_t repair_num_threads = 4;     // parallel NGFix worker threads (pinned to separate CPU cores)
     // Pending delete
-    const size_t epoch_duration_ms = 5000;
-    const size_t pending_delete_page_num_init = 1;
+    const size_t epoch_duration_ms = 3000;
+    const size_t pending_delete_page_num_init = 8;
     // Warm-up
     const int warmup_sec = 60;
     const size_t warmup_queries = 1000;
@@ -92,6 +92,14 @@ std::mutex stats_mutex;
 std::vector<QueryResult> query_results_buffer;
 std::vector<MinuteStats> minute_stats;
 
+// Edge repair statistics (reset per minute)
+std::atomic<size_t> repair_edges_added{0};       // edges added by background repair (NGFix)
+std::atomic<size_t> repair_queries_processed{0};  // queries repaired by background thread
+std::atomic<size_t> insert_edges_added{0};        // edges added during insert optimization
+
+// Threshold for identifying newly inserted nodes (set once at startup)
+std::atomic<size_t> g_initial_index_size{0};
+
 // Queue for background hardness prediction (off critical path)
 struct HardnessQueueItem {
     std::vector<float> features;  // 13 floats
@@ -100,19 +108,17 @@ struct HardnessQueueItem {
 std::mutex hardness_queue_mutex;
 std::queue<HardnessQueueItem> hardness_feature_queue;
 
+// Dynamic GT buffer: recent search top-k results per query
+// Repair thread combines these with static train_gt for richer NGFix input
+std::shared_mutex dynamic_gt_rwlock;
+std::unordered_map<size_t, std::vector<int>> dynamic_gt_map;
+
 // Calculate recall
 float CalculateRecall(const std::vector<std::pair<float, id_t>>& results, int* gt, size_t k, bool debug = false) {
-    if(gt == nullptr || k == 0) return 0.0f;
     std::unordered_set<id_t> gt_set;
-    size_t valid_gt = 0;
     for(size_t i = 0; i < k; ++i) {
-        int g = gt[i];
-        if(g >= 0) {
-            gt_set.insert(static_cast<id_t>(g));
-            valid_gt++;
-        }
+        gt_set.insert(gt[i]);
     }
-    if(valid_gt == 0) return 0.0f;
     
     size_t acc = 0;
     for(const auto& p : results) {
@@ -122,7 +128,7 @@ float CalculateRecall(const std::vector<std::pair<float, id_t>>& results, int* g
         }
     }
     
-    float recall = (float)acc / (float)valid_gt;
+    float recall = (float)acc / k;
     
     // Debug output for first few queries
     static std::atomic<size_t> debug_count{0};
@@ -250,7 +256,18 @@ void TestThread(HNSW_Ours<float>* index,
                     std::lock_guard<std::mutex> lock(stats_mutex);
                     query_results_buffer.push_back({q_idx, recall, ndc, latency_ms});
                 }
-                
+
+                // Store search top-k as dynamic GT for repair thread
+                if(results.size() >= k) {
+                    std::vector<int> search_ids;
+                    search_ids.reserve(k);
+                    for(size_t ri = 0; ri < k && ri < results.size(); ++ri) {
+                        search_ids.push_back((int)results[ri].second);
+                    }
+                    std::unique_lock<std::shared_mutex> wlock(dynamic_gt_rwlock);
+                    dynamic_gt_map[q_idx] = std::move(search_ids);
+                }
+
                 total_searches.fetch_add(1);
                 // FIXED: Update to target time point to maintain accurate QPS
                 // If latency > interval, we schedule next operation immediately
@@ -326,45 +343,51 @@ void TestThread(HNSW_Ours<float>* index,
                     successful_inserts.fetch_add(1);
                     insert_count_since_last_delete++;
                     
-                    // OPTIMIZATION: After insert, optimize connectivity for topkANN neighbors
-                    // Reuse the search results from InsertPoint (no redundant search!)
-                    // The base insertion already added M neighbors via HNSWBottomLayerInsertion
-                    // Now we optimize connectivity for additional GT/topkANN neighbors (beyond M)
-                    // This helps maintain graph quality and prevent recall degradation
+                    // OPTIMIZATION 1: After insert, collect all base neighbors' neighbors into
+                    // one deduplicated set and run a SINGLE NGFixOptimized to repair cross-neighborhood connectivity.
+                    // Key insight: separate per-neighbor calls can't detect defects across neighborhoods.
                     try {
-                        // Use the search results from InsertPoint (already computed during insertion)
-                        // search_results contains top efC candidates from searchKnnBaseGraphConstruction
-                        // We use the top k of these for NGFixOptimized
-                        size_t min_results_needed = std::max((size_t)k, (size_t)20);  // At least k or 20, whichever is larger
-                        if(search_results.size() >= min_results_needed) {
-                            // Convert search results to GT format (array of node IDs)
-                            // Use top k results from the insertion search
-                            size_t actual_k = std::min(search_results.size(), (size_t)k);
-                            int* gt_array = new int[actual_k];
-                            for(size_t i = 0; i < actual_k; ++i) {
-                                gt_array[i] = search_results[i].second;
+                        auto [nbrs, base_sz, base_st] = index->getBaseGraphNeighbors(new_id);
+                        if(base_sz >= 3) {
+                            // Collect all neighbors-of-neighbors into a deduplicated set
+                            std::unordered_set<int> combined_set;
+                            // Include new_id's own base neighbors
+                            for(int ni = base_st; ni < base_st + (int)base_sz; ++ni) {
+                                id_t nbr_id = nbrs[ni];
+                                if(nbr_id < index->max_elements && !index->is_deleted(nbr_id)) {
+                                    combined_set.insert((int)nbr_id);
+                                    // Collect this neighbor's neighbors (base + ngfix)
+                                    auto [nn_ptr, nn_sz, nn_st] = index->getNeighbors(nbr_id);
+                                    for(int nni = nn_st; nni < nn_st + (int)nn_sz; ++nni) {
+                                        id_t nn_id = nn_ptr[nni];
+                                        if(nn_id < index->max_elements && !index->is_deleted(nn_id)) {
+                                            combined_set.insert((int)nn_id);
+                                        }
+                                    }
+                                }
                             }
-                            
-                            // Use NGFixOptimized to enhance connectivity among these neighbors
-                            // This adds additional edges between GT/topkANN neighbors (beyond base M connections)
-                            index->NGFixOptimized(vec_data, gt_array, actual_k, actual_k);
-                            
-                            delete[] gt_array;
-                            
-                            // Log first few optimizations
-                            static std::atomic<size_t> opt_log_count{0};
-                            if(opt_log_count.fetch_add(1) < 10) {
-                                std::cout << "[INSERT OPTIMIZE] Enhanced connectivity for id=" << new_id 
-                                          << " with " << actual_k << " topk neighbors (reused from insertion search, " 
-                                          << search_results.size() << " total candidates)" << std::endl;
-                            }
-                        } else {
-                            // Not enough results for optimization (may happen for very new nodes or first insertion)
-                            static std::atomic<size_t> skip_count{0};
-                            if(skip_count.fetch_add(1) < 5) {
-                                std::cout << "[INSERT OPTIMIZE] Skipped for id=" << new_id 
-                                          << " (only " << search_results.size() << " results from insertion, need " 
-                                          << min_results_needed << ")" << std::endl;
+                            // Remove new_id itself from the set (it's the query point)
+                            combined_set.erase((int)new_id);
+
+                            if(combined_set.size() >= 5) {
+                                // Cap at MAX_Nq (300) to stay within NGFixOptimized limits
+                                std::vector<int> combined_gt(combined_set.begin(), combined_set.end());
+                                size_t cap = std::min(combined_gt.size(), (size_t)300);
+                                if(combined_gt.size() > cap) {
+                                    combined_gt.resize(cap);
+                                }
+
+                                size_t edges = index->NGFixOptimized(
+                                    vec_data, combined_gt.data(), combined_gt.size(), combined_gt.size());
+                                insert_edges_added.fetch_add(edges);
+
+                                // Log first few optimizations
+                                static std::atomic<size_t> opt_log_count{0};
+                                if(opt_log_count.fetch_add(1) < 10) {
+                                    std::cout << "[INSERT OPTIMIZE] Combined neighborhood repair for id=" << new_id
+                                              << " with " << combined_gt.size() << " unique nodes from "
+                                              << base_sz << " base neighbors" << std::endl;
+                                }
                             }
                         }
                     } catch(const std::exception& e) {
@@ -423,8 +446,10 @@ void TestThread(HNSW_Ours<float>* index,
         
         // Delete condition: we have 9+ inserts accumulated (9:1 ratio) OR time interval elapsed (to prevent starvation)
         // FIXED: Changed from 10 to 9 to match 9:1 ratio
-        bool should_delete = (insert_count_since_last_delete >= 9) || 
-                            (delete_elapsed >= delete_interval_ms && insert_count_since_last_delete > 0);
+        // [TEST] Disable delete to isolate insert-only impact on recall
+        bool should_delete = false;
+        // bool should_delete = (insert_count_since_last_delete >= 9) ||
+        //                     (delete_elapsed >= delete_interval_ms && insert_count_since_last_delete > 0);
         
         if(should_delete) {
             // Try to get an inserted node ID to delete
@@ -536,12 +561,73 @@ void TestThread(HNSW_Ours<float>* index,
     }
 }
 
-// Shared repair heap (protected by mutex) between scoring and repair threads.
+// Shared repair heap with deduplication (protected by mutex).
+// Uses a sorted multimap (score → query_idx) + an unordered_map (query_idx → score) for O(log N) dedup.
 struct RepairHeapItem { float score; size_t query_idx; };
-auto repair_heap_cmp = [](const RepairHeapItem& a, const RepairHeapItem& b) { return a.score > b.score; };
-using RepairHeap = std::priority_queue<RepairHeapItem, std::vector<RepairHeapItem>, decltype(repair_heap_cmp)>;
 std::mutex repair_heap_mutex;
-RepairHeap g_repair_heap(repair_heap_cmp);
+struct DeduplicatedRepairHeap {
+    // Sorted by score ascending (begin() = lowest score = eviction candidate)
+    std::multimap<float, size_t> sorted_map;       // score → query_idx
+    std::unordered_map<size_t, float> idx_to_score; // query_idx → current score (dedup)
+    size_t max_size = 1000;
+
+    size_t size() const { return idx_to_score.size(); }
+
+    // Push with dedup: if query_idx exists, update score if higher; otherwise insert.
+    // Maintains max_size bound by evicting lowest-score entry.
+    void push(float score, size_t query_idx) {
+        auto it = idx_to_score.find(query_idx);
+        if (it != idx_to_score.end()) {
+            // Already exists: update only if new score is higher
+            if (score > it->second) {
+                // Remove old entry from sorted_map
+                auto range = sorted_map.equal_range(it->second);
+                for (auto r = range.first; r != range.second; ++r) {
+                    if (r->second == query_idx) { sorted_map.erase(r); break; }
+                }
+                it->second = score;
+                sorted_map.emplace(score, query_idx);
+            }
+            return;
+        }
+        // New query_idx
+        if (idx_to_score.size() < max_size) {
+            idx_to_score[query_idx] = score;
+            sorted_map.emplace(score, query_idx);
+        } else {
+            // Evict lowest score if new score is higher
+            auto lowest = sorted_map.begin();
+            if (score > lowest->first) {
+                idx_to_score.erase(lowest->second);
+                sorted_map.erase(lowest);
+                idx_to_score[query_idx] = score;
+                sorted_map.emplace(score, query_idx);
+            }
+        }
+    }
+
+    // Drain top-N highest-score items (from the end of sorted_map)
+    std::vector<RepairHeapItem> drain_top(size_t n) {
+        std::vector<RepairHeapItem> result;
+        result.reserve(std::min(n, idx_to_score.size()));
+        auto it = sorted_map.end();
+        for (size_t i = 0; i < n && it != sorted_map.begin(); ++i) {
+            --it;
+            result.push_back({it->first, it->second});
+        }
+        // Remove drained items
+        for (auto& item : result) {
+            idx_to_score.erase(item.query_idx);
+            auto range = sorted_map.equal_range(item.score);
+            for (auto r = range.first; r != range.second; ++r) {
+                if (r->second == item.query_idx) { sorted_map.erase(r); break; }
+            }
+        }
+        return result;
+    }
+} g_repair_heap;
+
+// Cooldown removed — allow queries to be re-repaired freely
 
 // Scoring thread: drain hardness_feature_queue → predict → push to g_repair_heap.
 // Runs independently from repair so scoring never stalls while repair is working.
@@ -593,15 +679,11 @@ void HardnessScoringThread(HNSW_Ours<float>* index,
             size_t pushed = 0;
             {
                 std::lock_guard<std::mutex> lock(repair_heap_mutex);
+                g_repair_heap.max_size = heap_size;
                 for (size_t i = 0; i < query_idx_batch.size(); ++i) {
                     float score = 1.0f - pred_scores[i];  // 原始model输出是 pred_score[i] = recall，这里转换为hardness [1-hardness]
-                    RepairHeapItem hi{score, query_idx_batch[i]};
-                    if (g_repair_heap.size() < heap_size) {
-                        g_repair_heap.push(std::move(hi));
-                        pushed++;
-                    } else if (score > g_repair_heap.top().score) {
-                        g_repair_heap.pop();
-                        g_repair_heap.push(std::move(hi));
+                    if (score > 0.1f) {
+                        g_repair_heap.push(score, query_idx_batch[i]);
                         pushed++;
                     }
                 }
@@ -638,18 +720,23 @@ void HardnessRepairThread(HNSW_Ours<float>* index,
     size_t total_repaired = 0;
     static size_t repair_log_count = 0;
 
+    // Diagnostic: track unique queries and new node counts
+    std::unordered_set<size_t> all_repaired_queries;  // all-time unique query set
+    std::unordered_set<size_t> minute_repaired_queries; // per-minute unique queries
+    size_t minute_new_queries = 0;  // queries not seen in any previous minute
+    size_t minute_total_new_nodes = 0;  // total new nodes found across all queries this minute
+    size_t minute_total_merged_size = 0; // total merged GT size
+    auto diag_minute_start = std::chrono::steady_clock::now();
+
+
     while (!stop_test.load()) {
         auto cycle_start = std::chrono::steady_clock::now();
 
-        // Drain heap under lock
+        // Drain heap under lock (already deduplicated)
         std::vector<RepairHeapItem> to_repair;
         {
             std::lock_guard<std::mutex> lock(repair_heap_mutex);
-            size_t n_repair = std::min(g_repair_heap.size(), repair_topk);
-            for (size_t i = 0; i < n_repair && !g_repair_heap.empty(); ++i) {
-                to_repair.push_back(g_repair_heap.top());
-                g_repair_heap.pop();
-            }
+            to_repair = g_repair_heap.drain_top(repair_topk);
         }
 
         if (!to_repair.empty() && !stop_test.load()) {
@@ -658,6 +745,8 @@ void HardnessRepairThread(HNSW_Ours<float>* index,
             const size_t queries_per_worker = (to_repair.size() + num_workers - 1) / num_workers;
             std::vector<std::thread> workers;
             std::atomic<size_t> atomic_repaired{0};
+            std::atomic<size_t> batch_new_nodes_total{0};
+            std::atomic<size_t> batch_merged_size_total{0};
 
             for (size_t t = 0; t < num_workers; ++t) {
                 workers.emplace_back([&, t]() {
@@ -676,17 +765,66 @@ void HardnessRepairThread(HNSW_Ours<float>* index,
                         size_t q_idx = to_repair[i].query_idx;
                         if (q_idx >= num_train_queries) continue;
                         float* query_data = train_queries + q_idx * vecdim;
-                        int* gt = train_gt + q_idx * gt_dim;
-                        size_t nq = std::min(k, gt_dim);
+                        int* static_gt = train_gt + q_idx * gt_dim;
+                        size_t static_nq = std::min(k, gt_dim);
                         try {
-                            index->NGFixOptimized(query_data, gt, nq, nq);
+                            // Fix B v2: static GT + foreground search results not in static GT
+                            // No low-ef search (avoid extra overhead), use foreground results directly
+                            std::vector<int> foreground_ids;
+                            {
+                                std::shared_lock<std::shared_mutex> rlock(dynamic_gt_rwlock);
+                                auto it = dynamic_gt_map.find(q_idx);
+                                if(it != dynamic_gt_map.end()) {
+                                    foreground_ids = it->second;
+                                }
+                            }
+
+                            // Build merged GT: static_gt ∪ (foreground results not in static_gt), cap 300
+                            std::unordered_set<int> seen;
+                            std::vector<int> merged_gt;
+                            merged_gt.reserve(300);
+                            // Static GT first
+                            for(size_t gi = 0; gi < static_nq && merged_gt.size() < 300; ++gi) {
+                                int nid = static_gt[gi];
+                                if(nid >= 0 && seen.insert(nid).second) {
+                                    merged_gt.push_back(nid);
+                                }
+                            }
+                            // Then foreground search results not already in static GT
+                            for(int nid : foreground_ids) {
+                                if(merged_gt.size() >= 300) break;
+                                if(nid >= 0 && seen.insert(nid).second) {
+                                    merged_gt.push_back(nid);
+                                }
+                            }
+                            size_t merged_nq = merged_gt.size();
+                            size_t dynamic_added = merged_nq - std::min(static_nq, merged_nq);
+                            batch_new_nodes_total.fetch_add(dynamic_added);
+                            batch_merged_size_total.fetch_add(merged_nq);
+                            size_t edges = index->NGFixOptimized(query_data, merged_gt.data(), merged_nq, merged_nq);
                             atomic_repaired.fetch_add(1);
+                            repair_edges_added.fetch_add(edges);
                         } catch (...) {}
                     }
                 });
             }
             for (auto& w : workers) w.join();
-            total_repaired += atomic_repaired.load();
+            size_t batch_repaired = atomic_repaired.load();
+            total_repaired += batch_repaired;
+            repair_queries_processed.fetch_add(batch_repaired);
+
+            // Diagnostic: track unique queries
+            for (auto& item : to_repair) {
+                size_t qid = item.query_idx;
+                minute_repaired_queries.insert(qid);
+                if (all_repaired_queries.find(qid) == all_repaired_queries.end()) {
+                    minute_new_queries++;
+                    all_repaired_queries.insert(qid);
+                }
+            }
+            minute_total_new_nodes += batch_new_nodes_total.load();
+            minute_total_merged_size += batch_merged_size_total.load();
+
         }
 
         // Log repair stats every 10 intervals
@@ -695,6 +833,28 @@ void HardnessRepairThread(HNSW_Ours<float>* index,
             std::cout << "[HardnessRepairThread] total_repaired=" << total_repaired
                       << ", this_batch=" << to_repair.size() << std::endl;
         }
+
+        // Diagnostic: per-minute unique query stats
+        auto diag_now = std::chrono::steady_clock::now();
+        auto diag_elapsed = std::chrono::duration_cast<std::chrono::seconds>(diag_now - diag_minute_start).count();
+        if (diag_elapsed >= 60) {
+            size_t minute_unique = minute_repaired_queries.size();
+            size_t avg_new_nodes = minute_unique > 0 ? minute_total_new_nodes / minute_unique : 0;
+            size_t avg_merged = minute_unique > 0 ? minute_total_merged_size / minute_unique : 0;
+            std::cout << "[RepairDiag] minute_unique_queries=" << minute_unique
+                      << ", new_queries_never_seen=" << minute_new_queries
+                      << ", all_time_unique=" << all_repaired_queries.size()
+                      << ", avg_new_nodes_per_q=" << avg_new_nodes
+                      << ", avg_merged_gt_size=" << avg_merged
+                      << ", cooldown_size=0(disabled)"
+                      << std::endl;
+            minute_repaired_queries.clear();
+            minute_new_queries = 0;
+            minute_total_new_nodes = 0;
+            minute_total_merged_size = 0;
+            diag_minute_start = diag_now;
+        }
+
 
         auto cycle_end = std::chrono::steady_clock::now();
         auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(cycle_end - cycle_start).count();
@@ -815,13 +975,39 @@ void ConnectivityEnhancementThread(HNSW_Ours<float>* index,
                         if(q_idx >= num_train_queries) continue;
                         
                         float* query_data = train_queries + q_idx * vecdim;
-                        int* gt = train_gt + q_idx * gt_dim;
-                        size_t nq = std::min(k, gt_dim);
-                        
+                        int* static_gt = train_gt + q_idx * gt_dim;
+                        size_t static_nq = std::min(k, gt_dim);
+
                         try {
-                            // Use NGFix to enhance connectivity for this hard query
-                            index->NGFixOptimized(query_data, gt, nq, nq);
+                            // Fix B v2: static GT + foreground search results not in static GT
+                            std::vector<int> foreground_ids;
+                            {
+                                std::shared_lock<std::shared_mutex> rlock(dynamic_gt_rwlock);
+                                auto it = dynamic_gt_map.find(q_idx);
+                                if(it != dynamic_gt_map.end()) {
+                                    foreground_ids = it->second;
+                                }
+                            }
+
+                            std::unordered_set<int> seen;
+                            std::vector<int> merged_gt;
+                            merged_gt.reserve(300);
+                            for(size_t gi = 0; gi < static_nq && merged_gt.size() < 300; ++gi) {
+                                int nid = static_gt[gi];
+                                if(nid >= 0 && seen.insert(nid).second) {
+                                    merged_gt.push_back(nid);
+                                }
+                            }
+                            for(int nid : foreground_ids) {
+                                if(merged_gt.size() >= 300) break;
+                                if(nid >= 0 && seen.insert(nid).second) {
+                                    merged_gt.push_back(nid);
+                                }
+                            }
+                            size_t merged_nq = merged_gt.size();
+                            size_t edges = index->NGFixOptimized(query_data, merged_gt.data(), merged_nq, merged_nq);
                             atomic_processed_count.fetch_add(1);
+                            repair_edges_added.fetch_add(edges);
                         } catch(...) {
                             // Ignore errors
                         }
@@ -1155,7 +1341,13 @@ void StatisticsThread(HNSW_Ours<float>* index,
         
         // Get current index size
         size_t current_index_size = index->n.load();
-        
+
+        // Get and reset edge statistics for this minute
+        size_t minute_repair_edges = repair_edges_added.exchange(0);
+        size_t minute_repair_queries = repair_queries_processed.exchange(0);
+        size_t minute_insert_edges = insert_edges_added.exchange(0);
+        auto edge_stats = index->GetAndResetEdgeStats();
+
         // Print statistics (all metrics below are over queries that participated in search this minute)
         std::cout << "\n=== Minute " << minute_count << " Statistics ===" << std::endl;
         std::cout << "Search query count: " << query_count << std::endl;
@@ -1163,6 +1355,18 @@ void StatisticsThread(HNSW_Ours<float>* index,
         std::cout << "Search queries NDC (avg): " << std::fixed << std::setprecision(2) << avg_ndc << std::endl;
         std::cout << "Search latency (ms): mean=" << std::fixed << std::setprecision(2) << avg_latency
                   << ", p95=" << latency_p95_ms << ", p99=" << latency_p99_ms << std::endl;
+        std::cout << "--- Edge Statistics (this minute) ---" << std::endl;
+        std::cout << "  Repair: queries_repaired=" << minute_repair_queries
+                  << ", edges_added=" << minute_repair_edges << std::endl;
+        std::cout << "  Insert optimization: edges_added=" << minute_insert_edges << std::endl;
+        std::cout << "  PendingDelete: nodes_processed=" << edge_stats.pending_nodes_processed
+                  << ", edges_checked=" << edge_stats.pending_edges_checked
+                  << ", edges_removed=" << edge_stats.pending_edges_removed << std::endl;
+        int64_t net_edges = (int64_t)(minute_repair_edges + minute_insert_edges)
+                          - (int64_t)edge_stats.pending_edges_removed;
+        // Feed net_edge_change to index for adaptive deletion rate
+        index->SetRecentNetEdgeChange(net_edges);
+        std::cout << "  Net edge change: " << std::showpos << net_edges << std::noshowpos << std::endl;
         std::cout << "Total searches: " << total_searches.load() << std::endl;
         std::cout << "Total inserts (attempted): " << total_inserts.load() << std::endl;
         std::cout << "Successful inserts: " << successful_inserts.load() << std::endl;
@@ -1170,11 +1374,11 @@ void StatisticsThread(HNSW_Ours<float>* index,
         std::cout << "Total deletes (attempted): " << total_deletes.load() << std::endl;
         std::cout << "Successful deletes: " << successful_deletes.load() << std::endl;
         std::cout << "Failed deletes: " << failed_deletes.load() << std::endl;
-        std::cout << "Insert/Delete ratio: " << std::fixed << std::setprecision(2) 
-                  << (successful_inserts.load() > 0 ? (double)successful_inserts.load() / std::max((size_t)1, successful_deletes.load()) : 0.0) 
+        std::cout << "Insert/Delete ratio: " << std::fixed << std::setprecision(2)
+                  << (successful_inserts.load() > 0 ? (double)successful_inserts.load() / std::max((size_t)1, successful_deletes.load()) : 0.0)
                   << ":1" << std::endl;
         std::cout << "Current index size (n): " << current_index_size << std::endl;
-        
+
         // Save to file
         std::ofstream out(result_file, std::ios::app);
         if(out.is_open()) {
@@ -1193,7 +1397,13 @@ void StatisticsThread(HNSW_Ours<float>* index,
                 << total_deletes.load() << ","
                 << successful_deletes.load() << ","
                 << failed_deletes.load() << ","
-                << current_index_size << "\n";
+                << current_index_size << ","
+                << minute_repair_edges << ","
+                << minute_repair_queries << ","
+                << minute_insert_edges << ","
+                << edge_stats.pending_edges_removed << ","
+                << edge_stats.pending_edges_checked << ","
+                << net_edges << "\n";
             out.close();
         }
     }
@@ -1469,12 +1679,13 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
     std::string result_file = result_dir + "/" + result_file_name;
     std::ofstream out(result_file);
     if(out.is_open()) {
-        out << "timestamp,query_count,avg_recall,avg_ndc,avg_latency_ms,latency_p95_ms,latency_p99_ms,total_searches,total_inserts,successful_inserts,failed_inserts,total_deletes,successful_deletes,failed_deletes,index_size\n";
+        out << "timestamp,query_count,avg_recall,avg_ndc,avg_latency_ms,latency_p95_ms,latency_p99_ms,total_searches,total_inserts,successful_inserts,failed_inserts,total_deletes,successful_deletes,failed_deletes,index_size,repair_edges_added,repair_queries,insert_edges_added,pending_edges_removed,pending_edges_checked,net_edge_change\n";
         out.close();
     }
     
     // Log initial index state
     size_t initial_index_size = index->n.load();
+    g_initial_index_size.store(initial_index_size);
     size_t remaining_capacity = index->max_elements - initial_index_size;
     std::cout << "\n=== Initial Index State ===" << std::endl;
     std::cout << "Initial index size (n): " << initial_index_size << std::endl;

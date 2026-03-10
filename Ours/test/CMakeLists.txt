@@ -10,4 +10,8 @@ add_executable(test_runtime_update_end2end_ngfix   test_runtime_update_end2end_n
 add_executable(test_runtime_update_end2end_multi_ef   test_runtime_update_end2end_multi_ef.cc ../ourslib/utils/ssd_storage.cc)
 add_executable(test_index_baseline_performance   test_index_baseline_performance.cc)
 add_executable(test_lightgbm_predictor_correlation   test_lightgbm_predictor_correlation.cc ../ourslib/utils/lightgbm_predictor.cc)
+add_executable(test_batch_recall   test_batch_recall.cc ../ourslib/utils/ssd_storage.cc)
+add_executable(test_ngfix_and_recall   test_ngfix_and_recall.cc ../ourslib/utils/ssd_storage.cc)
+add_executable(test_build_ngfix_recall   test_build_ngfix_recall.cc ../ourslib/utils/ssd_storage.cc)
+add_executable(test_reverse_ngfix_coverage   test_reverse_ngfix_coverage.cc ../ourslib/utils/ssd_storage.cc)
 

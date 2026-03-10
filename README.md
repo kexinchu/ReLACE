@@ -398,7 +398,7 @@
 
 ## 实验安排
 - Overall 开销对比
-    - 对比 Faiss-IVF, Faiss-HNSW, DiskANN, NGFix, 
+    - 对比 Faiss-IVF, Faiss-HNSW, DiskANN, NGFix, Quake
     - OOD 的工作 - 对比的
     - 动态更新下的数据变化
         - recall vs. time
@@ -584,3 +584,9 @@ python3 /workspace/RoarGraph/faiss_runtime_test/runtime_test.py \
   --duration_minutes 300  --warmup_seconds 60 \
   --result_dir  /workspace/OOD-ANNS/Results/Text2Image-10M-FAISS \
   --result_file runtime_faiss_300min.csv
+
+
+
+--base_index_path /workspace/OOD-ANNS/data/Text2Image10M/base.index
+--train_query_path /workspace/OOD-ANNS/data/comparison_10M/query.train.2M.fbin   
+--train_gt_path /workspace/OOD-ANNS/data/comparison_10M/train.gt.2M.bin

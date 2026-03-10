@@ -34,7 +34,7 @@ namespace HyperParams {
     const size_t k = 100;
     const size_t ef_search = 1000;
     const size_t ef_repair = 2000;           // efSearch for repair (live search to find current NN)
-    const size_t repair_topk = 800;          // repair top-N hardest queries per interval
+    const size_t repair_topk = 400;          // repair top-N hardest queries per interval
     // Throughput
     const double search_qps_total = 1000.0;
     const double insert_qps_total = 126.0;
@@ -343,45 +343,43 @@ void TestThread(HNSW_Ours<float>* index,
                     successful_inserts.fetch_add(1);
                     insert_count_since_last_delete++;
                     
-                    // OPTIMIZATION: After insert, optimize connectivity for topkANN neighbors
-                    // Reuse the search results from InsertPoint (no redundant search!)
-                    // The base insertion already added M neighbors via HNSWBottomLayerInsertion
-                    // Now we optimize connectivity for additional GT/topkANN neighbors (beyond M)
-                    // This helps maintain graph quality and prevent recall degradation
+                    // OPTIMIZATION 1: After insert, collect all base neighbors' neighbors into
+                    // one deduplicated set and run a SINGLE NGFixOptimized to repair cross-neighborhood connectivity.
                     try {
-                        // Use the search results from InsertPoint (already computed during insertion)
-                        // search_results contains top efC candidates from searchKnnBaseGraphConstruction
-                        // We use the top k of these for NGFixOptimized
-                        size_t min_results_needed = std::max((size_t)k, (size_t)20);  // At least k or 20, whichever is larger
-                        if(search_results.size() >= min_results_needed) {
-                            // Convert search results to GT format (array of node IDs)
-                            // Use top k results from the insertion search
-                            size_t actual_k = std::min(search_results.size(), (size_t)k);
-                            int* gt_array = new int[actual_k];
-                            for(size_t i = 0; i < actual_k; ++i) {
-                                gt_array[i] = search_results[i].second;
+                        auto [nbrs, base_sz, base_st] = index->getBaseGraphNeighbors(new_id);
+                        if(base_sz >= 3) {
+                            std::unordered_set<int> combined_set;
+                            for(int ni = base_st; ni < base_st + (int)base_sz; ++ni) {
+                                id_t nbr_id = nbrs[ni];
+                                if(nbr_id < index->max_elements && !index->is_deleted(nbr_id)) {
+                                    combined_set.insert((int)nbr_id);
+                                    auto [nn_ptr, nn_sz, nn_st] = index->getNeighbors(nbr_id);
+                                    for(int nni = nn_st; nni < nn_st + (int)nn_sz; ++nni) {
+                                        id_t nn_id = nn_ptr[nni];
+                                        if(nn_id < index->max_elements && !index->is_deleted(nn_id)) {
+                                            combined_set.insert((int)nn_id);
+                                        }
+                                    }
+                                }
                             }
-                            
-                            // Use NGFixOptimized to enhance connectivity among these neighbors
-                            // This adds additional edges between GT/topkANN neighbors (beyond base M connections)
-                            index->NGFixOptimized(vec_data, gt_array, actual_k, actual_k);
-                            
-                            delete[] gt_array;
-                            
-                            // Log first few optimizations
-                            static std::atomic<size_t> opt_log_count{0};
-                            if(opt_log_count.fetch_add(1) < 10) {
-                                std::cout << "[INSERT OPTIMIZE] Enhanced connectivity for id=" << new_id 
-                                          << " with " << actual_k << " topk neighbors (reused from insertion search, " 
-                                          << search_results.size() << " total candidates)" << std::endl;
-                            }
-                        } else {
-                            // Not enough results for optimization (may happen for very new nodes or first insertion)
-                            static std::atomic<size_t> skip_count{0};
-                            if(skip_count.fetch_add(1) < 5) {
-                                std::cout << "[INSERT OPTIMIZE] Skipped for id=" << new_id 
-                                          << " (only " << search_results.size() << " results from insertion, need " 
-                                          << min_results_needed << ")" << std::endl;
+                            combined_set.erase((int)new_id);
+
+                            if(combined_set.size() >= 5) {
+                                std::vector<int> combined_gt(combined_set.begin(), combined_set.end());
+                                size_t cap = std::min(combined_gt.size(), (size_t)300);
+                                if(combined_gt.size() > cap) {
+                                    combined_gt.resize(cap);
+                                }
+
+                                index->NGFixOptimized(
+                                    vec_data, combined_gt.data(), combined_gt.size(), combined_gt.size());
+
+                                static std::atomic<size_t> opt_log_count{0};
+                                if(opt_log_count.fetch_add(1) < 10) {
+                                    std::cout << "[INSERT OPTIMIZE] Combined neighborhood repair for id=" << new_id
+                                              << " with " << combined_gt.size() << " unique nodes from "
+                                              << base_sz << " base neighbors" << std::endl;
+                                }
                             }
                         }
                     } catch(const std::exception& e) {

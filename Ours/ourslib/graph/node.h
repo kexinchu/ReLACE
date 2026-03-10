@@ -217,7 +217,7 @@ struct node
         delete []tmp;
     }
 
-    void add_ngfix_neighbors(id_t v, uint16_t eh, size_t MEX) {
+    bool add_ngfix_neighbors(id_t v, uint16_t eh, size_t MEX) {
         uint8_t sz = GET_SZ((uint8_t*)neighbors);
         uint8_t capacity = GET_CAPACITY((uint8_t*)neighbors);
         uint8_t ngfix_sz = GET_NGFIX_SZ((uint8_t*)neighbors);
@@ -240,10 +240,11 @@ struct node
             // Too many long edges (i.e., edges with inf EH) will improve performance when L >= MAX_S (high recall),
             // but will decrease the search performance when L is low (e.g. moderate recall or low recall).
             // Therefore, we limit the number of edges with inf EH.
-            if(eh == EH_INF && inf_cnt >= (float)MEX * INF_RATIO) {return;}
-            if(eh < min_eh) {return;}
+            if(eh == EH_INF && inf_cnt >= (float)MEX * INF_RATIO) {return false;}
+            if(eh < min_eh) {return false;}
             ehs[min_idx] = eh;
             neighbors[min_idx + 1] = v;
+            return true;
 
         } else{
             ngfix_sz += 1;
@@ -280,6 +281,7 @@ struct node
                 SET_SZ((uint8_t*)neighbors, sz);
                 SET_NGFIX_SZ((uint8_t*)neighbors, ngfix_sz);
             }
+            return true;
         }
 
     }

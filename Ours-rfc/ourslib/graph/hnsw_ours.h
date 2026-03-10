@@ -28,8 +28,8 @@
 
 using namespace ngfixlib;
 
-static const size_t MAX_Nq = 200;
-static const size_t MAX_S = 200;
+static const size_t MAX_Nq = 300;
+static const size_t MAX_S = 300;
 
 namespace ours {
 
@@ -686,6 +686,12 @@ public:
         }
 
         // add edge (neighbor_id, cur_id)
+        // Collect evicted edges from all neighbors to add to cur_id's ngfix area.
+        // When neighbor v evicts edge v→C (replaced by v→cur_id), we add C to
+        // cur_id's ngfix. This preserves the path: v→cur_id→C, so searches that
+        // previously used v→C can still reach C through cur_id.
+        std::vector<id_t> evicted_for_cur;
+
         for(auto [_, neighbor_id] : neighbors) {
             if(neighbor_id >= max_elements || neighbor_id >= node_locks.size()) {
                 continue;
@@ -708,18 +714,12 @@ public:
                 std::sort(candidates.begin(), candidates.end());
                 auto selected = getNeighborsByHeuristic(candidates, M0);
 
-                // Evicted neighbors: candidates not selected into base area.
-                // Try to salvage them into the ngfix (additional) area with eh=0 (lowest priority).
-                // This preserves connectivity that would otherwise be permanently lost.
-                // If ngfix area is full, add_ngfix_neighbors will evict the lowest-eh edge to make room,
-                // or reject this edge if its eh=0 is lower than the minimum existing eh.
+                // Evicted neighbors: salvage to neighbor's ngfix area
                 {
-                    // Build a set of selected ids for O(1) lookup
                     std::unordered_set<id_t> selected_set;
                     selected_set.reserve(selected.size());
                     for (auto& [_, sid] : selected) selected_set.insert(sid);
 
-                    // Also collect current ngfix ids to avoid duplicates
                     auto* nb_ptr = Graph[neighbor_id].get_neighbors();
                     uint8_t ngfix_cap = GET_NGFIX_CAPACITY((uint8_t*)nb_ptr);
                     uint8_t ngfix_sz  = GET_NGFIX_SZ((uint8_t*)nb_ptr);
@@ -730,15 +730,31 @@ public:
                     }
 
                     for (auto& [_, evicted_id] : candidates) {
-                        if (selected_set.count(evicted_id)) continue;   // kept in base area
-                        if (ngfix_set.count(evicted_id))   continue;   // already in ngfix area
-                        Graph[neighbor_id].add_ngfix_neighbors(evicted_id, 0, MEX);
+                        if (selected_set.count(evicted_id)) continue;
+                        if (evicted_id == cur_id) continue;
+                        if (ngfix_set.count(evicted_id))   continue;
+                        Graph[neighbor_id].add_ngfix_neighbors(evicted_id, (uint16_t)8, MEX);
+                        // Also collect for cur_id's ngfix (connectivity inheritance)
+                        evicted_for_cur.push_back(evicted_id);
                     }
                 }
 
                 Graph[neighbor_id].replace_base_graph_neighbors(selected);
             }
         }
+
+        // Add evicted edges to cur_id's ngfix area (connectivity inheritance).
+        // These nodes were evicted from cur_id's neighbors to make room for cur_id.
+        // By inheriting them, cur_id acts as a bridge: v→cur_id→evicted_node.
+        if (!evicted_for_cur.empty()) {
+            std::unique_lock<std::shared_mutex> lock(node_locks[cur_id]);
+            for (id_t eid : evicted_for_cur) {
+                if (eid < max_elements && eid != cur_id) {
+                    Graph[cur_id].add_ngfix_neighbors(eid, (uint16_t)32, MEX);
+                }
+            }
+        }
+
         return res;  // Return search results for potential reuse
     }
 

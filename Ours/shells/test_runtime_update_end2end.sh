@@ -6,11 +6,11 @@ set -e
 
 # Default paths (adjust as needed)
 # BASE_INDEX_PATH="${BASE_INDEX_PATH:-/workspace/OOD-ANNS/NGFix/data/t2i-10M/t2i_10M_HNSW_NGFix_M16_efC500_MEX48_AKNN1500_10M.index}"
-BASE_INDEX_PATH="${BASE_INDEX_PATH:-/workspace/OOD-ANNS/Ours/data/comparison_10M/partial_rebuild.index}"
-TRAIN_QUERY_PATH="${TRAIN_QUERY_PATH:-/workspace/OOD-ANNS/Ours/data/comparison_10M/query.test.8M.fbin}"
-TRAIN_GT_PATH="${TRAIN_GT_PATH:-/workspace/OOD-ANNS/Ours/data/comparison_10M/train.gt.8M.bin}"
-ADDITIONAL_VECTOR_PATH="${ADDITIONAL_VECTOR_PATH:-/workspace/RoarGraph/data/t2i-10M/base.additional.10M.fbin}"
-RESULT_DIR="${RESULT_DIR:-./data/runtime_update_test}"
+BASE_INDEX_PATH="${BASE_INDEX_PATH:-/workspace/OOD-ANNS/data/Text2Image10M/partial_rebuild.index}"
+TRAIN_QUERY_PATH="${TRAIN_QUERY_PATH:-/workspace/OOD-ANNS/data/comparison_10M/query.test.8M.fbin}"
+TRAIN_GT_PATH="${TRAIN_GT_PATH:-/workspace/OOD-ANNS/data/comparison_10M/test.gt.8M.bin}"
+ADDITIONAL_VECTOR_PATH="${ADDITIONAL_VECTOR_PATH:-/workspace/OOD-ANNS/data/Text2Image10M/base.additional.10M.fbin}"
+RESULT_DIR="${RESULT_DIR:-/workspace/OOD-ANNS/Results}"
 RESULT_FILE="${RESULT_FILE:-runtime_update_results_q1000_i140.csv}"  # Result filename (without path)
 METRIC="${METRIC:-ip_float}"
 K="${K:-100}"
@@ -48,11 +48,11 @@ nohup ./test/test_runtime_update_end2end \
     --train_gt_path "$TRAIN_GT_PATH" \
     --additional_vector_path "$ADDITIONAL_VECTOR_PATH" \
     --metric "$METRIC" \
-    --result_dir "../$RESULT_DIR" \
+    --result_dir "$RESULT_DIR" \
     --result_file "$RESULT_FILE" \
     --K "$K" \
     --duration_minutes "$DURATION_MINUTES" \
-    > "../$RESULT_DIR/nohup_q1000_i140.out" 2>&1 &
+    > "$RESULT_DIR/nohup_q1000_i140.out" 2>&1 &
 
 TEST_PID=$!
 echo "Test started with PID: $TEST_PID"

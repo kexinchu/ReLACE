@@ -28,8 +28,8 @@
 
 using namespace ngfixlib;
 
-static const size_t MAX_Nq = 200;
-static const size_t MAX_S = 200;
+static const size_t MAX_Nq = 300;
+static const size_t MAX_S = 300;
 
 namespace ours {
 
@@ -160,10 +160,10 @@ HardnessMetrics DetectHardQuery(HNSW_Ours<T>* searcher, T* query_data, size_t k,
     
     // Stage 1: Jitter (perturbation stability) - only if needed
     // Skip jitter calculation if ML predictor is available and gives high confidence
-    if(searcher->hasHardnessPredictor() && metrics.hardness_score > 0.8f) {
+    if(searcher->hasHardnessPredictor() && metrics.hardness_score < 0.2f) {
         // High confidence from ML, skip expensive jitter calculation
         metrics.jitter = 0.0f;
-        metrics.is_hard = (metrics.hardness_score > 0.5f);
+        metrics.is_hard = (metrics.hardness_score < 0.5f);
     } 
     
     return metrics;
@@ -260,9 +260,10 @@ class HNSW_Ours
 private:
     // lock when updating neighbors 
     std::vector<std::shared_mutex> node_locks;
-    size_t M0 = 0; // out-degree of base layer  
+    size_t M0 = 0; // out-degree of base layer
     size_t M = 0;  // used for insertion
     size_t MEX = 0;
+    float robust_prune_alpha_ = 1.2f; // Vamana-style occlusion pruning parameter (alpha >= 1.0)
 
 public:
     std::vector<ngfixlib::node> Graph;
@@ -319,6 +320,14 @@ public:
     std::atomic<size_t> epoch_duration_ms{1000};  // Default 1 second per epoch
     std::atomic<size_t> page_num{10};  // Number of pages to select per epoch
     size_t nodes_per_page;  // Number of nodes per page (calculated from page size)
+
+    // Edge statistics counters (reset per minute by caller)
+    std::atomic<size_t> pending_delete_edges_removed{0};
+    std::atomic<size_t> pending_delete_edges_checked{0};
+    std::atomic<size_t> pending_delete_nodes_processed{0};
+
+    // Adaptive deletion rate: fed by caller based on net_edge_change per minute
+    std::atomic<int64_t> recent_net_edge_change{0};
     
     // Thread-local buffer for in-serve edges to reduce lock contention
     struct ThreadLocalBuffer {
@@ -669,12 +678,71 @@ public:
         return return_list;
     }
 
+    // Vamana-style RobustPrune: select up to R diverse neighbors for node p
+    // Enforces distance priority + occlusion/angle pruning via alpha parameter
+    // alpha=1.0 is strict RNG pruning; alpha>1.0 preserves more long-range edges
+    // candidates: (distance_to_p, node_id), modified in place
+    std::vector<std::pair<float, id_t>> RobustPrune(
+        id_t p,
+        std::vector<std::pair<float, id_t>>& candidates,
+        float alpha,
+        size_t R)
+    {
+        // Sort by distance to p (closest first)
+        std::sort(candidates.begin(), candidates.end());
+
+        // Deduplicate, remove self, remove deleted/invalid nodes
+        {
+            std::unordered_set<id_t> seen;
+            size_t write = 0;
+            for (size_t i = 0; i < candidates.size(); i++) {
+                id_t cid = candidates[i].second;
+                if (cid == p) continue;
+                if (cid >= max_elements) continue;
+                if (is_deleted(cid)) continue;
+                if (seen.insert(cid).second) {
+                    candidates[write++] = candidates[i];
+                }
+            }
+            candidates.resize(write);
+        }
+
+        std::vector<std::pair<float, id_t>> result;
+        std::vector<bool> pruned(candidates.size(), false);
+
+        for (size_t i = 0; i < candidates.size(); i++) {
+            if (pruned[i]) continue;
+
+            auto [dist_p_pstar, p_star] = candidates[i];
+            result.push_back({dist_p_pstar, p_star});
+
+            if (result.size() >= R) break;
+
+            // Occlusion pruning: remove candidates that p_star "covers"
+            // If alpha * dist(p*, v) <= dist(p, v), then v is reachable via p*
+            for (size_t j = i + 1; j < candidates.size(); j++) {
+                if (pruned[j]) continue;
+                float dist_p_v = candidates[j].first;
+                float dist_pstar_v = getDist(p_star, candidates[j].second);
+                if (alpha * dist_pstar_v <= dist_p_v) {
+                    pruned[j] = true;
+                }
+            }
+        }
+
+        return result;
+    }
+
+    void setRobustPruneAlpha(float alpha) { robust_prune_alpha_ = alpha; }
+    float getRobustPruneAlpha() const { return robust_prune_alpha_; }
+
     // Returns search results for potential reuse (e.g., for NGFixOptimized)
     std::vector<std::pair<float, id_t> > HNSWBottomLayerInsertion(T* data, id_t cur_id, size_t efC) {
         size_t NDC = 0;
-        // auto res = searchKnnBaseGraphConstruction(data, efC, efC, NDC);
         auto res = searchKnn(data, efC, efC, NDC);
-        auto neighbors = getNeighborsByHeuristic(res, M);
+        // Vamana-style RobustPrune: distance priority + occlusion diversity
+        auto prune_candidates = res;
+        auto neighbors = RobustPrune(cur_id, prune_candidates, robust_prune_alpha_, M0);
         
         if(cur_id >= max_elements || cur_id >= node_locks.size()) {
             throw std::runtime_error("Error: cur_id out of bounds in HNSWBottomLayerInsertion.");
@@ -686,6 +754,12 @@ public:
         }
 
         // add edge (neighbor_id, cur_id)
+        // Collect evicted edges from all neighbors to add to cur_id's ngfix area.
+        // When neighbor v evicts edge v→C (replaced by v→cur_id via RobustPrune),
+        // we add C to cur_id's ngfix. This preserves the path: v→cur_id→C,
+        // so searches that previously used v→C can still reach C through cur_id.
+        std::vector<id_t> evicted_for_cur;
+
         for(auto [_, neighbor_id] : neighbors) {
             if(neighbor_id >= max_elements || neighbor_id >= node_locks.size()) {
                 continue;
@@ -695,31 +769,25 @@ public:
             if(sz < M0) {
                 Graph[neighbor_id].add_base_graph_neighbors(cur_id);
             } else {
-                float d_max = getDist(neighbor_id, cur_id);
-                std::vector<std::pair<float, id_t> > candidates;
-                candidates.push_back({d_max, cur_id});
+                // Gather candidates: current base neighbors + new node
+                std::vector<std::pair<float, id_t>> candidates;
+                candidates.reserve(sz + 1);
+                candidates.push_back({getDist(neighbor_id, cur_id), cur_id});
                 for (int j = st; j < st + sz; j++) {
                     id_t candidate_id = ids[j];
-                    if(candidate_id >= max_elements) {
-                        continue;
-                    }
-                    candidates.push_back({getDist(candidate_id, neighbor_id) , candidate_id});
+                    if (candidate_id >= max_elements) continue;
+                    candidates.push_back({getDist(neighbor_id, candidate_id), candidate_id});
                 }
-                std::sort(candidates.begin(), candidates.end());
-                auto selected = getNeighborsByHeuristic(candidates, M0);
 
-                // Evicted neighbors: candidates not selected into base area.
-                // Try to salvage them into the ngfix (additional) area with eh=0 (lowest priority).
-                // This preserves connectivity that would otherwise be permanently lost.
-                // If ngfix area is full, add_ngfix_neighbors will evict the lowest-eh edge to make room,
-                // or reject this edge if its eh=0 is lower than the minimum existing eh.
+                // Vamana-style RobustPrune for reverse edges
+                auto selected = RobustPrune(neighbor_id, candidates, robust_prune_alpha_, M0);
+
+                // Eviction salvage: pruned base edges go to neighbor's ngfix area
                 {
-                    // Build a set of selected ids for O(1) lookup
                     std::unordered_set<id_t> selected_set;
                     selected_set.reserve(selected.size());
                     for (auto& [_, sid] : selected) selected_set.insert(sid);
 
-                    // Also collect current ngfix ids to avoid duplicates
                     auto* nb_ptr = Graph[neighbor_id].get_neighbors();
                     uint8_t ngfix_cap = GET_NGFIX_CAPACITY((uint8_t*)nb_ptr);
                     uint8_t ngfix_sz  = GET_NGFIX_SZ((uint8_t*)nb_ptr);
@@ -730,15 +798,32 @@ public:
                     }
 
                     for (auto& [_, evicted_id] : candidates) {
-                        if (selected_set.count(evicted_id)) continue;   // kept in base area
-                        if (ngfix_set.count(evicted_id))   continue;   // already in ngfix area
-                        Graph[neighbor_id].add_ngfix_neighbors(evicted_id, 0, MEX);
+                        if (selected_set.count(evicted_id)) continue;
+                        if (evicted_id == cur_id) continue;
+                        if (ngfix_set.count(evicted_id))   continue;
+                        Graph[neighbor_id].add_ngfix_neighbors(evicted_id, (uint16_t)8, MEX);
+                        // Also collect for cur_id's ngfix (connectivity inheritance)
+                        evicted_for_cur.push_back(evicted_id);
                     }
                 }
 
                 Graph[neighbor_id].replace_base_graph_neighbors(selected);
             }
         }
+
+        // Add evicted edges to cur_id's ngfix area (connectivity inheritance).
+        // These are nodes that were previously reachable via cur_id's neighbors
+        // but got evicted to make room for cur_id. By inheriting them, cur_id
+        // acts as a bridge: searches reaching cur_id can still discover these nodes.
+        if (!evicted_for_cur.empty()) {
+            std::unique_lock<std::shared_mutex> lock(node_locks[cur_id]);
+            for (id_t eid : evicted_for_cur) {
+                if (eid < max_elements && eid != cur_id) {
+                    Graph[cur_id].add_ngfix_neighbors(eid, (uint16_t)32, MEX);
+                }
+            }
+        }
+
         return res;  // Return search results for potential reuse
     }
 
@@ -926,111 +1011,94 @@ public:
     }
     
     // Real delete: completely remove a node from the graph (called by lazy delete worker)
+    // Strategy:
+    //   1. Treat deleted node x as a "query", its neighbors as NN set
+    //   2. Remove x from each direct neighbor's neighbor list (both base and ngfix)
+    //   3. Use NGFixOptimized to optimize connectivity among x's neighbors
+    //   4. For non-neighbor nodes that point to x: handled lazily
+    //      - search skips deleted nodes (is_deleted check)
+    //      - NGFix/update removes stale edges when encountered
     void RealDeleteNode(id_t id) {
         if(id >= max_elements || id >= n) {
-            return;  // Already out of bounds
+            return;
         }
-        
+
         if(!is_deleted(id)) {
-            return;  // Not marked as deleted, skip
+            return;
         }
-        
-        // Collect neighbors before deletion
-        std::unordered_set<id_t> neighbors;
+
+        // Step 1: Collect x's live neighbors and its vector data
+        std::vector<id_t> neighbor_vec;
+        T* x_data = nullptr;
         {
             std::shared_lock<std::shared_mutex> lock(node_locks[id]);
             auto [outs, sz, st] = getNeighbors(id);
             for(int j = st; j < st + sz; ++j) {
-                id_t neighbor_id = outs[j];
-                if(neighbor_id < max_elements && neighbor_id < n && !is_deleted(neighbor_id)) {
-                    neighbors.insert(neighbor_id);
+                id_t nid = outs[j];
+                if(nid < max_elements && nid < n && !is_deleted(nid)) {
+                    neighbor_vec.push_back(nid);
                 }
             }
+            x_data = getData(id);
         }
-        
-        // Remove edges from neighbors pointing to this node
-        for(id_t neighbor_id : neighbors) {
-            if(neighbor_id >= max_elements || neighbor_id >= n || is_deleted(neighbor_id)) continue;
-            
+
+        // Step 2: Remove x from each direct neighbor's neighbor list
+        for (id_t v : neighbor_vec) {
+            if (v >= max_elements || v >= n || is_deleted(v)) continue;
             try {
-                std::unique_lock<std::shared_mutex> lock(node_locks[neighbor_id]);
-                auto [outs, sz, st] = getNeighbors(neighbor_id);
-                
-                // Remove id from neighbor's edge list
-                uint8_t ngfix_sz = GET_NGFIX_SZ((uint8_t*)outs);
-                uint8_t ngfix_capacity = GET_NGFIX_CAPACITY((uint8_t*)outs);
-                uint8_t base_sz = sz - ngfix_sz;
-                
-                std::vector<id_t> new_ngfix_neighbors;
-                for(int j = ngfix_capacity - ngfix_sz; j < ngfix_capacity; ++j) {
-                    if(outs[j + 1] != id) {
-                        new_ngfix_neighbors.push_back(outs[j + 1]);
+                std::unique_lock<std::shared_mutex> lock_v(node_locks[v]);
+                auto [outs, sz, st] = getNeighbors(v);
+
+                uint8_t ngfix_sz_v = GET_NGFIX_SZ((uint8_t*)outs);
+                uint8_t ngfix_cap_v = GET_NGFIX_CAPACITY((uint8_t*)outs);
+                uint8_t base_sz_v = sz - ngfix_sz_v;
+
+                // Remove x from ngfix neighbors
+                std::vector<id_t> new_ngfix;
+                for (int j = ngfix_cap_v - ngfix_sz_v; j < ngfix_cap_v; ++j) {
+                    id_t nid = outs[j + 1];
+                    if (nid != id && nid < max_elements && !is_deleted(nid)) {
+                        new_ngfix.push_back(nid);
                     }
                 }
-                
-                std::vector<std::pair<float, id_t> > new_base_neighbors;
-                for(int j = ngfix_capacity; j < ngfix_capacity + base_sz; ++j) {
-                    if(outs[j + 1] != id) {
-                        new_base_neighbors.push_back({0, outs[j + 1]});
+                Graph[v].replace_ngfix_neighbors(new_ngfix);
+
+                // Remove x from base graph neighbors
+                std::vector<std::pair<float, id_t>> new_base;
+                for (int j = ngfix_cap_v; j < ngfix_cap_v + base_sz_v; ++j) {
+                    id_t nid = outs[j + 1];
+                    if (nid != id && nid < max_elements && !is_deleted(nid)) {
+                        new_base.push_back({0.0f, nid});
                     }
                 }
-                
-                Graph[neighbor_id].replace_ngfix_neighbors(new_ngfix_neighbors);
-                Graph[neighbor_id].replace_base_graph_neighbors(new_base_neighbors);
-            } catch(...) {
-                // Skip if error
+                Graph[v].replace_base_graph_neighbors(new_base);
+            } catch (...) {
                 continue;
             }
         }
-        
-        // Repair connectivity: add edges between neighbors if needed
-        // This helps maintain graph connectivity after node deletion
-        if(neighbors.size() > 1) {
-            std::vector<id_t> neighbor_vec(neighbors.begin(), neighbors.end());
-            for(size_t i = 0; i < neighbor_vec.size(); ++i) {
-                for(size_t j = i + 1; j < neighbor_vec.size(); ++j) {
-                    id_t u = neighbor_vec[i];
-                    id_t v = neighbor_vec[j];
-                    if(u >= max_elements || v >= max_elements || u >= n || v >= n) continue;
-                    if(is_deleted(u) || is_deleted(v)) continue;
-                    
-                    // Check if edge already exists
-                    bool edge_exists = false;
-                    try {
-                        std::shared_lock<std::shared_mutex> lock_u(node_locks[u]);
-                        auto [outs_u, sz_u, st_u] = getNeighbors(u);
-                        for(int k = st_u; k < st_u + sz_u; ++k) {
-                            if(outs_u[k] == v) {
-                                edge_exists = true;
-                                break;
-                            }
-                        }
-                    } catch(...) {
-                        continue;
-                    }
-                    
-                    // Add edge if doesn't exist (simple heuristic: add if distance is reasonable)
-                    if(!edge_exists) {
-                        try {
-                            std::unique_lock<std::shared_mutex> lock_u(node_locks[u]);
-                            float dist = getDist(u, v);
-                            // Only add if distance is reasonable (avoid very long edges)
-                            // Use a simple heuristic: add if within reasonable range
-                            Graph[u].add_ngfix_neighbors(v, 0, MEX);
-                        } catch(...) {
-                            // Skip if error
-                        }
-                    }
+
+        // Step 3: Use NGFixOptimized to optimize connectivity among x's neighbors
+        // Treat x as a query, its neighbors as the NN set (GT)
+        if (neighbor_vec.size() >= 2 && x_data != nullptr) {
+            try {
+                size_t nq = std::min(neighbor_vec.size(), (size_t)MAX_Nq);
+                int* gt_array = new int[nq];
+                for (size_t i = 0; i < nq; ++i) {
+                    gt_array[i] = neighbor_vec[i];
                 }
+                NGFixOptimized(x_data, gt_array, nq, nq);
+                delete[] gt_array;
+            } catch (...) {
+                // NGFix failure is non-fatal
             }
         }
-        
-        // Delete the node itself
+
+        // Step 4: Delete the node itself
         {
             std::unique_lock<std::shared_mutex> lock(node_locks[id]);
             Graph[id].delete_node();
         }
-        
+
         // Remove from delete_ids and access_times
         {
             std::unique_lock<std::shared_mutex> lock(delete_lock);
@@ -1040,7 +1108,7 @@ public:
             std::unique_lock<std::shared_mutex> lock(lazy_delete_lock);
             node_access_times.erase(id);
         }
-        
+
         // Decrease n (real deletion)
         n.fetch_sub(1);
     }
@@ -1386,7 +1454,8 @@ public:
         std::vector<std::vector<uint16_t> >& H,
         T* query, int* gt, size_t Nq, size_t Kh,
         const std::vector<int>* node_idx_to_group_ptr = nullptr,
-        std::vector<std::vector<float>>* dist_cache_ptr = nullptr) {
+        std::vector<std::vector<float>>* dist_cache_ptr = nullptr,
+        bool min_eh_first = false) {
         
         std::unordered_map<id_t, std::vector<std::pair<id_t, uint16_t> > > new_edges;
 
@@ -1458,21 +1527,21 @@ public:
             return new_edges;
         }
         
-        // Step 2: Build max-heap by EH value (largest EH at top)
-        // Use std::make_heap which is efficient for building heap from unsorted array
-        std::make_heap(candidates.begin(), candidates.end(),
-                      [](const auto& a, const auto& b) { return a.first < b.first; });
-        
-        // Step 3: Iteratively select pair with max EH value (H[i][j])
-        // This matches NGFix paper: select farthest pair based on EH, not distance
-        // Optimize: reduce heap cleanup frequency and use more efficient operations
+        // Step 2: Build heap by EH value
+        // min_eh_first=false (default): max-heap, largest EH at top
+        // min_eh_first=true: min-heap, smallest EH at top
+        auto heap_cmp = [min_eh_first](const auto& a, const auto& b) {
+            return min_eh_first ? (a.first > b.first) : (a.first < b.first);
+        };
+        std::make_heap(candidates.begin(), candidates.end(), heap_cmp);
+
+        // Step 3: Iteratively select pair with max/min EH value
         size_t iterations = 0;
         while(!candidates.empty()) {
             iterations++;
-            
-            // Get the pair with maximum EH value - O(1) to access, O(log n) to pop
-            std::pop_heap(candidates.begin(), candidates.end(),
-                         [](const auto& a, const auto& b) { return a.first < b.first; });
+
+            // Get the pair with max/min EH value - O(1) to access, O(log n) to pop
+            std::pop_heap(candidates.begin(), candidates.end(), heap_cmp);
             auto [eh_val, ij] = candidates.back();
             candidates.pop_back();
             
@@ -1515,8 +1584,7 @@ public:
                 }
                 candidates.resize(write_idx);
                 if(!candidates.empty()) {
-                    std::make_heap(candidates.begin(), candidates.end(),
-                                 [](const auto& a, const auto& b) { return a.first < b.first; });
+                    std::make_heap(candidates.begin(), candidates.end(), heap_cmp);
                 }
             }
         }
@@ -1565,40 +1633,66 @@ public:
     }
 
     // Optimized NGFix with grouped EH calculation
-    void NGFixOptimized(T* query, int* gt, size_t Nq = 100, size_t Kh = 100) {
+    // Returns the number of edges actually attempted to add
+    size_t NGFixOptimized(T* query, int* gt, size_t Nq = 100, size_t Kh = 100, bool min_eh_first = false) {
         if(Nq > MAX_Nq) {
             throw std::runtime_error("Error: Nq >= MAX_Nq.");
         }
-        
+
         // Create distance cache that can be reused throughout this query's processing
         // This cache will be used in getDefectsFixingEdgesOptimized to avoid recomputing distances
         std::vector<std::vector<float>> dist_cache;
-        
+
         // Use grouped hardness calculation with mapping
         auto hardness_result = CalculateHardnessGroupedWithMapping(gt, Nq, Kh, std::min(MAX_S, 2*Nq), query);
         auto& H = hardness_result.H;
         auto& node_idx_to_group = hardness_result.node_idx_to_group;
-        
+
         std::bitset<MAX_Nq> f[Nq];
         for(int i = 0; i < (int)Nq; ++i){
             for(int j = 0; j < (int)Nq; ++j){
                 f[i][j] = (H[i][j] <= Kh) ? 1 : 0;
             }
         }
-        
+
         // Pass grouping info and distance cache to optimize distance calculations
         const std::vector<int>* group_ptr = node_idx_to_group.empty() ? nullptr : &node_idx_to_group;
-        auto new_edges = getDefectsFixingEdgesOptimized(f, H, query, gt, Nq, Kh, group_ptr, &dist_cache);
-        
+        auto new_edges = getDefectsFixingEdgesOptimized(f, H, query, gt, Nq, Kh, group_ptr, &dist_cache, min_eh_first);
+
         size_t ts = current_timestamp.fetch_add(1);
-        
+
+        // Count edges attempted to add
+        size_t edges_added = 0;
+
         // Use timed lock: wait up to 100us for write lock, retry up to 3 times
         for(auto [u, vs] : new_edges) {
             for (int attempt = 0; attempt < 3; ++attempt) {
                 std::unique_lock<std::shared_mutex> lock(node_locks[u], std::try_to_lock);
                 if (lock.owns_lock()) {
+                    // Lazy cleanup: remove stale edges to deleted nodes while we hold the lock
+                    if (lazy_delete_enabled.load(std::memory_order_relaxed)) {
+                        auto [outs, sz, st] = getNeighbors(u);
+                        uint8_t ngfix_sz_u = GET_NGFIX_SZ((uint8_t*)outs);
+                        uint8_t ngfix_cap_u = GET_NGFIX_CAPACITY((uint8_t*)outs);
+                        bool has_stale = false;
+                        for (int j = ngfix_cap_u - ngfix_sz_u; j < ngfix_cap_u; ++j) {
+                            if (is_deleted(outs[j + 1])) { has_stale = true; break; }
+                        }
+                        if (has_stale) {
+                            std::vector<id_t> clean_ngfix;
+                            for (int j = ngfix_cap_u - ngfix_sz_u; j < ngfix_cap_u; ++j) {
+                                id_t nid = outs[j + 1];
+                                if (nid < max_elements && !is_deleted(nid)) {
+                                    clean_ngfix.push_back(nid);
+                                }
+                            }
+                            Graph[u].replace_ngfix_neighbors(clean_ngfix);
+                        }
+                    }
                     for(auto [v, eh] : vs) {
-                        Graph[u].add_ngfix_neighbors(v, eh, MEX);
+                        if(Graph[u].add_ngfix_neighbors(v, eh, MEX)) {
+                            edges_added++;
+                        }
                     }
                     break;
                 }
@@ -1609,6 +1703,7 @@ public:
 
         // Clear distance cache after processing this query (memory cleanup)
         dist_cache.clear();
+        return edges_added;
     }
 
     // Original NGFix
@@ -1844,40 +1939,41 @@ public:
                 UpdateNodeAccessTime(current_node_id);
             }
             
-            // CleanupEdgesToDeletedNodes 需要迁移到write node的时候操作
+            // Clean up edges pointing to deleted nodes (sampling to reduce overhead)
+            static thread_local size_t cleanup_counter = 0;
+            if(lazy_delete_enabled_cached && (cleanup_counter++ % 10 == 0)) {
+                CleanupEdgesToDeletedNodes(current_node_id);
+            }
 
-            // Defer is_pending check until we actually need it (inside the loop)
-            // This avoids checking for every node when most nodes are not pending
-            // We'll check lazily only when we find a candidate that needs to be recorded
+            // Check is_pending before acquiring lock (lock-free check)
+            bool is_pending = false;
+            if(pending_delete_enabled_cached) {
+                is_pending = is_pending_node(current_node_id);
+            }
 
             // Non-blocking shared_lock: skip this node if a writer holds exclusive lock.
             std::shared_lock <std::shared_mutex> lock(node_locks[current_node_id], std::try_to_lock);
             if (!lock.owns_lock()) continue;
             auto [outs, sz, st] = getNeighbors(current_node_id);
-            
-            // Check is_pending only once per node, and only if pending_delete is enabled
-            // Cache the result to avoid repeated checks in the inner loop
-            bool is_pending = false;
-            if(pending_delete_enabled_cached) {
-                is_pending = is_pending_node(current_node_id);
-            }
-            
+
             // Early exit if no neighbors to process
             if(sz == 0) {
                 continue;
             }
-            
-            // Process neighbors - do not skip deleted nodes (they are needed for search path exploration)
-            // Deleted nodes will be added to candidate_set but not to top_candidates (handled by push function)
+
             for (int i = st; i < st + sz; ++i) {
                 id_t candidate_id = outs[i];
-                
-                // Only check bounds, not deleted status (deleted nodes are needed for search traversal)
+
                 if(candidate_id >= max_elements) {
                     continue;
                 }
-                
-                // Prefetch next candidate's visited status and vector data (memory or SSD) to reduce cache misses in getQueryDist
+
+                // Skip deleted nodes during search
+                if(is_deleted(candidate_id)) {
+                    continue;
+                }
+
+                // Prefetch next candidate's visited status and vector data
                 if(i < st + sz - 1) {
                     q->prefetch_visited_list(outs[i+1]);
                     id_t next_id = outs[i + 1];
@@ -1898,18 +1994,12 @@ public:
                         }
                     }
                 }
-                
+
                 if (!q->is_visited(candidate_id)) {
                     q->set_visited(candidate_id);
                     float dist = getQueryDist(candidate_id, query_data);
-                    
-                    // Pass is_deleted flag to push function (matches NGFix behavior)
-                    // Deleted nodes go to candidate_set but not top_candidates
-                    bool candidate_deleted = is_deleted(candidate_id);
-                    q->push(candidate_id, dist, candidate_deleted);
-                    
-                    // Only record if node is pending (minimal overhead when not pending)
-                    // is_pending is already cached above, so this is just a simple boolean check
+                    q->push(candidate_id, dist, is_deleted(candidate_id));
+
                     if(is_pending) {
                         RecordInServeEdge(current_node_id, candidate_id);
                     }
@@ -1971,31 +2061,24 @@ public:
         const size_t window_step = std::max((size_t)1, (size_t)20);
         float d_worst_prev_window = std::numeric_limits<float>::max();
         float d_worst_last_window = std::numeric_limits<float>::max();
-        size_t last_improvement_hop = 0;  // for early termination when top-k radius stable
-        const size_t early_term_no_improvement_hops = 500;  // stop if no d_worst improvement (tune: 100=fast/low recall, 200=balance ~5ms/0.99)
-        
+
         ndc = 1;
         // Sample metrics every N hops to match searchKnn latency (~5ms); fewer calls = less overhead
         const size_t metrics_sample_step = 50;
         float d_worst_cached = std::numeric_limits<float>::max();
-        
+
         while (!q->is_empty()) {
             if (hop > hop_limit) {
                 break;
             }
-            
+
             if (hop % metrics_sample_step == 0) {
                 d_worst_cached = q->get_worst_topk_dist(k);
             }
             float d_worst_current = d_worst_cached;
-            
+
             if(d_worst_current < d_worst_prev - eps) {
                 d_worst_prev = d_worst_current;
-                last_improvement_hop = hop;
-            }
-            
-            if(hop > S_0 && (hop - last_improvement_hop) >= early_term_no_improvement_hops) {
-                break;  // early termination: top-k radius stable, save ~0.3-0.5ms
             }
             
             if(hop > 0 && (hop % window_step) == 0 && d_worst_current < std::numeric_limits<float>::max()) {
@@ -2037,13 +2120,16 @@ public:
             }
             
             // Check if node is pending before acquiring lock (lock-free check)
-            // This allows us to skip RecordInServeEdge calls early if node is not pending
             bool is_pending = false;
             if(pending_delete_enabled_cached) {
                 is_pending = is_pending_node(current_node_id);
             }
-            
-            // CleanupEdgesToDeletedNodes 需要迁移到write node的时候操作
+
+            // Clean up edges pointing to deleted nodes (sampling to reduce overhead)
+            static thread_local size_t cleanup_counter = 0;
+            if(lazy_delete_enabled_cached && (cleanup_counter++ % 10 == 0)) {
+                CleanupEdgesToDeletedNodes(current_node_id);
+            }
 
             // Non-blocking shared_lock: skip this node if a writer (repair/delete) holds
             // exclusive lock. Skipping an occasional node is acceptable for ANN search.
@@ -2056,16 +2142,18 @@ public:
                 continue;
             }
 
-            // Process neighbors - do not skip deleted nodes (they are needed for search path exploration)
-            // Deleted nodes will be added to candidate_set but not to top_candidates (handled by push function)
             for (int i = st; i < st + sz; ++i) {
                 id_t candidate_id = outs[i];
-                
-                // Only check bounds, not deleted status (deleted nodes are needed for search traversal)
+
                 if(candidate_id >= max_elements) {
                     continue;
                 }
-                
+
+                // Skip deleted nodes during search
+                if(is_deleted(candidate_id)) {
+                    continue;
+                }
+
                 if(i < st + sz - 1) {
                     q->prefetch_visited_list(outs[i+1]);
                     id_t next_id = outs[i + 1];
@@ -2074,7 +2162,7 @@ public:
                             ssd_storage_->PrefetchVector(next_id);
                         } else {
                             const char* data_ptr = vecdata + next_id * size_per_element + 1;
-                            _mm_prefetch(data_ptr, _MM_HINT_T0);  // load data from memory into the cache hierarchy
+                            _mm_prefetch(data_ptr, _MM_HINT_T0);
                             _mm_prefetch(data_ptr + 64, _MM_HINT_T0);
                             _mm_prefetch(data_ptr + 128, _MM_HINT_T0);
                             _mm_prefetch(data_ptr + 256, _MM_HINT_T0);
@@ -2089,20 +2177,14 @@ public:
                 if (!q->is_visited(candidate_id)) {
                     q->set_visited(candidate_id);
                     float dist = getQueryDist(candidate_id, query_data);
-                    
-                    // Pass is_deleted flag to push function (matches NGFix behavior)
-                    // Deleted nodes go to candidate_set but not top_candidates
-                    bool candidate_deleted = is_deleted(candidate_id);
-                    q->push(candidate_id, dist, candidate_deleted);
-                    
-                    // Only record if node is pending (minimal overhead when not pending)
-                    // is_pending is already cached above, so this is just a simple boolean check
+                    q->push(candidate_id, dist, is_deleted(candidate_id));
+
                     if(is_pending) {
                         RecordInServeEdge(current_node_id, candidate_id);
                     }
-                    
+
                     // Update candidate node access time for lazy delete
-                    if(lazy_delete_enabled_cached && candidate_deleted) {
+                    if(lazy_delete_enabled_cached && is_deleted(candidate_id)) {
                         UpdateNodeAccessTime(candidate_id);
                     }
                     
@@ -2172,7 +2254,42 @@ public:
     std::pair<size_t, size_t> GetPendingDeleteParams() {
         return {epoch_duration_ms.load(), page_num.load()};
     }
-    
+
+    // Read and reset edge statistics (call once per minute from stats thread)
+    struct EdgeStats {
+        size_t pending_edges_removed;
+        size_t pending_edges_checked;
+        size_t pending_nodes_processed;
+    };
+    EdgeStats GetAndResetEdgeStats() {
+        EdgeStats s;
+        s.pending_edges_removed = pending_delete_edges_removed.exchange(0);
+        s.pending_edges_checked = pending_delete_edges_checked.exchange(0);
+        s.pending_nodes_processed = pending_delete_nodes_processed.exchange(0);
+        return s;
+    }
+
+    void SetRecentNetEdgeChange(int64_t net_change) {
+        recent_net_edge_change.store(net_change, std::memory_order_relaxed);
+    }
+
+    // Get total ngfix edges across all nodes (expensive, use sparingly)
+    size_t GetTotalNgfixEdges() {
+        size_t total = 0;
+        size_t current_n = n.load();
+        for(size_t i = 0; i < current_n && i < max_elements; ++i) {
+            if(is_deleted(i)) continue;
+            try {
+                std::shared_lock<std::shared_mutex> lock(node_locks[i], std::try_to_lock);
+                if(!lock.owns_lock()) continue;
+                auto [neighbors, sz, st] = getNeighbors(i);
+                uint8_t ngfix_sz = GET_NGFIX_SZ((uint8_t*)neighbors);
+                total += ngfix_sz;
+            } catch(...) {}
+        }
+        return total;
+    }
+
     // Start pending delete background thread
     void StartPendingDelete(size_t epoch_duration_ms_ = 1000, size_t page_num_ = 10) {
         if(pending_delete_enabled.load()) {
@@ -2403,10 +2520,31 @@ public:
     void CleanupPendingDeleteEdges() {
         // Create a copy of pending_delete_nodes to avoid holding lock too long
         std::unordered_set<id_t> nodes_to_process = get_pending_nodes_copy();
-        
+
+        // Adaptive deletion rate based on recent net_edge_change
+        // When net is large positive: delete more aggressively (up to 30%)
+        // When net is near zero or negative: delete conservatively (down to 5%)
+        int64_t net = recent_net_edge_change.load(std::memory_order_relaxed);
+        int keep_out_of_100;
+        if(net < -100000) {
+            keep_out_of_100 = 98;   // 2% deletion — edge loss is severe
+        } else if(net < 0) {
+            keep_out_of_100 = 95;   // 5% deletion — net negative
+        } else if(net < 500000) {
+            keep_out_of_100 = 90;   // 10% deletion — moderate surplus
+        } else if(net < 1000000) {
+            keep_out_of_100 = 80;   // 20% deletion — baseline
+        } else {
+            keep_out_of_100 = 70;   // 30% deletion — large surplus
+        }
+
+        size_t edges_before_total = 0;
+        size_t edges_after_total = 0;
+        size_t nodes_processed = 0;
+
         for(const auto& node_id : nodes_to_process) {
             if(node_id >= max_elements) continue;
-            
+
             // Remove edges from the graph
             // Use try_lock to avoid blocking search operations
             try {
@@ -2416,29 +2554,30 @@ public:
                     continue;
                 }
                 auto [neighbors, sz, st] = getNeighbors(node_id);
-                
+
                 uint8_t ngfix_sz = GET_NGFIX_SZ((uint8_t*)neighbors);
                 uint8_t ngfix_capacity = GET_NGFIX_CAPACITY((uint8_t*)neighbors);
-                
+
                 if(ngfix_sz > 0) {
+                    nodes_processed++;
+                    edges_before_total += ngfix_sz;
                     int ngfix_start = ngfix_capacity - ngfix_sz;
                     std::vector<id_t> new_ngfix_neighbors;
-                    
+
                     for(int j = ngfix_start; j < ngfix_capacity; ++j) {
                         id_t neighbor_id = neighbors[j + 1];
                         // Keep edge if it's in in-serve map
                         if (is_inserve_edge(node_id, neighbor_id)) {
                             new_ngfix_neighbors.push_back(neighbor_id);
                         }
-                        // is_inserve_edge[start_node][end_node] = true // bool
-                        // deletion rate = 20% 
-                        else if (rand() % 5 != 0) { 
+                        // Adaptive deletion: keep_out_of_100% retention for non-in-serve edges
+                        else if (rand() % 100 < keep_out_of_100) {
                             new_ngfix_neighbors.push_back(neighbor_id);
-                        } // "过期边"
-                        // node_id [neighbor list]
+                        }
                         // Otherwise, the edge will be deleted (not added to new_ngfix_neighbors)
                     }
-                    
+
+                    edges_after_total += new_ngfix_neighbors.size();
                     // Replace ngfix neighbors
                     Graph[node_id].replace_ngfix_neighbors(new_ngfix_neighbors);
                 }
@@ -2447,6 +2586,10 @@ public:
                 continue;
             }
         }
+
+        pending_delete_edges_removed.fetch_add(edges_before_total - edges_after_total);
+        pending_delete_edges_checked.fetch_add(edges_before_total);
+        pending_delete_nodes_processed.fetch_add(nodes_processed);
     }
     
     // Record an edge as in-serve (called during search when edge is selected)
@@ -2517,7 +2660,7 @@ public:
     }
     
     // Load hardness predictor model
-    bool loadHardnessPredictor(const std::string& model_path, size_t max_trees = 100) {
+    bool loadHardnessPredictor(const std::string& model_path, size_t max_trees = 200) {
         hardness_predictor_ = std::make_unique<LightGBMPredictor>();
         bool success = hardness_predictor_->loadFromFile(model_path);
         if(!success) {
