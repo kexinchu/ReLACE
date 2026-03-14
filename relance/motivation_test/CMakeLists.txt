@@ -1,0 +1,7 @@
+add_executable(test_motivation_select_queries   test_motivation_select_queries.cc)
+add_executable(test_motivation_recall_requirement   test_motivation_recall_requirement.cc)
+add_executable(test_motivation_gt_statistics   test_motivation_gt_statistics.cc)
+add_executable(test_motivation_test_index   test_motivation_test_index.cc)
+add_executable(test_motivation_optimize_index   test_motivation_optimize_index.cc)
+add_executable(test_motivation_background_repair   test_motivation_background_repair.cc)
+

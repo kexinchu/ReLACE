@@ -416,7 +416,9 @@
         - predictor 的精度分析 
             - 不同的数据集，下的predictor精度
         - predictor 的开销分析
-        - insert/update一段时间之后，图变更对predictor的影响 (x轴是时间， y轴是精度/latency)； 标明有数据更新
+        - insert/update一段时间之后，图变更对predictor的影响 (x轴是时间， y轴是精度/latency)； 
+            - Text2Image已完成；
+            - LAION 排队在跑
 
     - adaptive scheduling: {k, t, m, n}
         - 固定参数 
@@ -426,6 +428,8 @@
         - RL 方法
 
         - x轴是时间，y轴是recall / latency
+
+        进度： Text2Image完成；LAION还差RL的数据
 
     - 图修复效果分析
         - repair latency (修复过程中加边的开销 - 含计算)
@@ -546,17 +550,27 @@
 
 
 ### 执行
-cd /workspace/OOD-ANNS/Ours/build/test
-./test_ours --base_index_path /workspace/OOD-ANNS/data/Text2Image10M/partial_rebuild.index \
-  --train_query_path /workspace/OOD-ANNS/data/comparison_10M/query.test.8M.fbin \
-  --train_gt_path /workspace/OOD-ANNS/data/comparison_10M/train.gt.8M.bin \
-  --additional_vector_path /workspace/OOD-ANNS/data/Text2Image10M/base.additional.10M.fbin \
+cd /path/to/OOD-ANNS/Ours/build/test
+./test_ours --base_index_path /path/to/OOD-ANNS/data/Text2Image10M/partial_rebuild.index \
+  --train_query_path /path/to/OOD-ANNS/data/comparison_10M/query.test.8M.fbin \
+  --train_gt_path /path/to/OOD-ANNS/data/comparison_10M/test.gt.8M.bin \
+  --additional_vector_path /path/to/OOD-ANNS/data/Text2Image10M/base.additional.10M.fbin \
   --metric ip_float \
-  --result_dir /workspace/OOD-ANNS/Results/Text2Image-10M \
+  --result_dir /path/to/OOD-ANNS/Results/Text2Image-10M \
   --K 100 \
   --duration_minutes 300 \
-  --hardness_model_path /workspace/OOD-ANNS/Models/model_path/t2i-10M-v4/model_gbdt.txt
+  --hardness_model_path /path/to/OOD-ANNS/Models/model_path/t2i-10M-v4/model_gbdt_2000.txt
 
+
+./test_ours --base_index_path /path/to/OOD-ANNS/data/LAION10M/partial_build.index \
+  --train_query_path /path/to/OOD-ANNS/data/LAION10M/query.test.8M.fbin \
+  --train_gt_path /path/to/OOD-ANNS/data/LAION10M/test.gt.8M.bin \
+  --additional_vector_path /path/to/OOD-ANNS/data/LAION10M/base.additional.10M.fbin \
+  --metric ip_float \
+  --result_dir /path/to/OOD-ANNS/Results/LAION-10M \
+  --K 100 \
+  --duration_minutes 300 \
+  --hardness_model_path /path/to/OOD-ANNS/Models/model_path/t2i-10M-v4/model_gbdt_2000.txt
 
 ### 测试roargraph
 - RoarGraph 是静态索引，不支持数据更新；（不参与比较）
@@ -564,29 +578,45 @@ cd /workspace/OOD-ANNS/Ours/build/test
 
 ### 测试diskann
 ./tests/runtime_update_diskann \
-  --base_data_path /workspace/OOD-ANNS/data/Text2Image10M/base.10M.fbin \
-  --diskann_index_path /workspace/OOD-ANNS/data/Text2Image10M/t2i10m_diskann.index \
-  --train_query_path /workspace/OOD-ANNS/data/comparison_10M/query.test.8M.fbin \
-  --train_gt_path /workspace/OOD-ANNS/data/comparison_10M/train.gt.8M.bin \
-  --additional_vector_path /workspace/OOD-ANNS/data/Text2Image10M/base.additional.10M.fbin \
+  --base_data_path /path/to/OOD-ANNS/data/Text2Image10M/base.10M.fbin \
+  --diskann_index_path /path/to/OOD-ANNS/data/Text2Image10M/t2i10m_diskann.index \
+  --train_query_path /path/to/OOD-ANNS/data/comparison_10M/query.test.8M.fbin \
+  --train_gt_path /path/to/OOD-ANNS/data/comparison_10M/train.gt.8M.bin \
+  --additional_vector_path /path/to/OOD-ANNS/data/Text2Image10M/base.additional.10M.fbin \
   --metric ip_float \
-  --result_dir /workspace/OOD-ANNS/Results/Text2Image-10M-DiskANN \
+  --result_dir /path/to/OOD-ANNS/Results/Text2Image-10M-DiskANN \
   --K 100 --duration_minutes 300
 
+./tests/runtime_update_diskann \
+  --base_index_path /path/to/OOD-ANNS/data/LAION10M/partial_build.index.base \
+  --diskann_index_path /path/to/OOD-ANNS/data/LAION10M/diskann.index \
+  --train_query_path /path/to/OOD-ANNS/data/LAION10M/query.test.8M.fbin \
+  --train_gt_path /path/to/OOD-ANNS/data/LAION10M/test.gt.8M.bin \
+  --additional_vector_path /path/to/OOD-ANNS/data/LAION10M/base.additional.10M.fbin \
+  --metric ip_float \
+  --result_dir /path/to/OOD-ANNS/Results/LAION-10M-DiskANN \
+  --K 100 --duration_minutes 300
 
 ### 测试 FAISS
-python3 /workspace/RoarGraph/faiss_runtime_test/runtime_test.py \
-  --base_data_path         /workspace/OOD-ANNS/data/Text2Image10M/base.10M.fbin \
-  --additional_vector_path /workspace/OOD-ANNS/data/Text2Image10M/base.additional.10M.fbin \
-  --query_path             /workspace/OOD-ANNS/data/comparison_10M/query.test.8M.fbin \
-  --gt_path                /workspace/OOD-ANNS/data/comparison_10M/test.gt.8M.bin \
+python3 /path/to/RoarGraph/faiss_runtime_test/runtime_test.py \
+  --base_data_path         /path/to/OOD-ANNS/data/Text2Image10M/base.10M.fbin \
+  --additional_vector_path /path/to/OOD-ANNS/data/Text2Image10M/base.additional.10M.fbin \
+  --query_path             /path/to/OOD-ANNS/data/comparison_10M/query.test.8M.fbin \
+  --gt_path                /path/to/OOD-ANNS/data/comparison_10M/test.gt.8M.bin \
   --metric ip  --hnsw_m 16  --hnsw_efc 500  --ef_search 1000  --K 100 \
   --duration_minutes 300  --warmup_seconds 60 \
-  --result_dir  /workspace/OOD-ANNS/Results/Text2Image-10M-FAISS \
+  --result_dir  /path/to/OOD-ANNS/Results/Text2Image-10M-FAISS \
   --result_file runtime_faiss_300min.csv
 
 
 
---base_index_path /workspace/OOD-ANNS/data/Text2Image10M/base.index
---train_query_path /workspace/OOD-ANNS/data/comparison_10M/query.train.2M.fbin   
---train_gt_path /workspace/OOD-ANNS/data/comparison_10M/train.gt.2M.bin
+
+./test/test_build_ngfix_recall \
+    --base_data_path /path/to/OOD-ANNS/data/LAION10M/base.10M.fbin \
+    --train_query_path /path/to/OOD-ANNS/data/LAION10M/query.train.2M.fbin \
+    --train_gt_path /path/to/OOD-ANNS/data/LAION10M/train.gt.2M.bin \
+    --test_query_path /path/to/OOD-ANNS/data/LAION10M/query.10k.fbin \
+    --test_gt_path /path/to/OOD-ANNS/data/LAION10M/gt.10k.ibin \
+    --output_index_path /path/to/OOD-ANNS/data/LAION10M/partial_build.index \
+    --metric ip_float \
+    --M 16 --MEX 48 --efC 500 --K 100 --ef_search 1000

@@ -5,7 +5,6 @@
 #include <shared_mutex>
 #include <bitset>
 #include <unordered_set>
-#include <boost/functional/hash.hpp>
 #include <map>
 #include <type_traits>
 #include "node.h"

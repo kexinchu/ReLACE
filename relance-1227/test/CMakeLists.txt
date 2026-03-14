@@ -1,0 +1,8 @@
+add_executable(test_ours   test_ours.cc)
+add_executable(test_runtime_insert   test_runtime_insert.cc)
+add_executable(test_fix_node_cost   test_fix_node_cost.cc)
+add_executable(test_hardness_predictor_tree   test_hardness_predictor_tree.cc ../ourslib/utils/ssd_storage.cc)
+add_executable(test_filter_performance   test_filter_performance.cc)
+add_executable(test_runtime_update_end2end   test_runtime_update_end2end.cc ../ourslib/utils/ssd_storage.cc)
+add_executable(test_runtime_update_end2end_ngfix   test_runtime_update_end2end_ngfix.cc)
+add_executable(test_partial_rebuild_batch         test_partial_rebuild_batch.cc ../ourslib/utils/ssd_storage.cc)
