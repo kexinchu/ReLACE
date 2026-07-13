@@ -1,0 +1,1 @@
+On LAION-10M, score-guided selective repair filters out 88.3% of scored candidates before they enter the repair heap. Compared with random selection, predicted-score selection changes recall by +0.11 percentage points at a budget difference of +0.002 core-s/s. The oracle upper bound is 0.07 percentage points above the predicted policy.

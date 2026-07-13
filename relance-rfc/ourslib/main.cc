@@ -35,7 +35,7 @@ namespace HyperParams {
     const size_t k = 100;
     const size_t ef_search = 1000;
     const size_t ef_repair = 2000;           // efSearch for repair (live search to find current NN)
-    const size_t repair_topk = 400;          // repair top-N hardest queries per interval
+    const size_t repair_topk = 100;          // repair top-N hardest queries per interval
     // Throughput
     const double search_qps_total = 1000.0;
     const double insert_qps_total = 126.0;
@@ -45,11 +45,11 @@ namespace HyperParams {
     const size_t hardness_heap_size = repair_topk;  // keep top N hardest queries
     const size_t hardness_queue_max = 10000; // cap feature queue size
     const size_t batch_predict_size = 64;    // batch size for predictor
-    const int repair_interval_sec = 1;         // run repair every N seconds
+    const int repair_interval_sec = 4;         // run repair every N seconds
     const size_t repair_num_threads = 4;     // parallel NGFix worker threads (pinned to separate CPU cores)
     // Pending delete
-    const size_t epoch_duration_ms = 2000;
-    const size_t pending_delete_page_num_init = 8;
+    const size_t epoch_duration_ms = 4000;
+    const size_t pending_delete_page_num_init = 4;
     // Warm-up
     const int warmup_sec = 60;
     const size_t warmup_queries = 1000;
@@ -139,6 +139,13 @@ std::atomic<size_t> repair_edges_added{0};       // edges added by background re
 std::atomic<size_t> repair_queries_processed{0};  // queries repaired by background thread
 std::atomic<size_t> insert_edges_added{0};        // edges added during insert optimization
 
+// Query schedule: shuffled permutation + per-minute frontier
+// Built at startup (before test threads launch), read-only afterwards.
+std::vector<size_t> g_shuffled_queries;
+std::chrono::steady_clock::time_point g_test_start_time;
+size_t g_queries_minute1 = 60000;   // fresh queries consumed in minute 1
+size_t g_new_per_minute  = 33222;   // new queries introduced each subsequent minute
+
 // Threshold for identifying newly inserted nodes (set once at startup)
 std::atomic<size_t> g_initial_index_size{0};
 
@@ -218,8 +225,42 @@ void TestThread(HNSW_Ours<float>* index,
     size_t rng_seed = std::chrono::steady_clock::now().time_since_epoch().count()
                       ^ std::hash<std::thread::id>{}(std::this_thread::get_id());
     std::mt19937 rng(rng_seed);
-    std::uniform_int_distribution<size_t> query_dist(0, num_train_queries >0 ? num_train_queries - 1 : 0);
     std::uniform_int_distribution<size_t> vector_dist(0, num_additional_vectors >0 ? num_additional_vectors - 1 : 0);
+
+    // Schedule-based query selection:
+    //   Minute 1  (t < 60s)  : pick uniformly from shuffled[0 .. g_queries_minute1)
+    //   Minute m  (m >= 2)   : g_new_per_minute new queries + fill to 60k from history
+    auto getNextQueryIdx = [&]() -> size_t {
+        const size_t N = g_shuffled_queries.size();
+        if (N == 0) return 0;
+
+        double elapsed_s = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - g_test_start_time).count();
+        size_t minute_idx = static_cast<size_t>(elapsed_s / 60.0);  // 0-based
+
+        if (minute_idx == 0 || g_queries_minute1 >= N) {
+            size_t hi = std::min(g_queries_minute1, N);
+            std::uniform_int_distribution<size_t> d(0, hi - 1);
+            return g_shuffled_queries[d(rng)];
+        }
+
+        size_t frontier_prev = std::min(N,
+            g_queries_minute1 + (minute_idx - 1) * g_new_per_minute);
+        size_t frontier_curr = std::min(N,
+            g_queries_minute1 + minute_idx * g_new_per_minute);
+
+        size_t n_new = frontier_curr - frontier_prev;
+
+        std::uniform_int_distribution<size_t> coin(0, 59999);
+        if (n_new > 0 && coin(rng) < n_new) {
+            std::uniform_int_distribution<size_t> d(frontier_prev, frontier_curr - 1);
+            return g_shuffled_queries[d(rng)];
+        } else {
+            size_t hi = (frontier_prev > 0) ? frontier_prev : frontier_curr;
+            std::uniform_int_distribution<size_t> d(0, hi - 1);
+            return g_shuffled_queries[d(rng)];
+        }
+    };
     
     // Rate control: 125 QPS per thread (8 threads = 1000 QPS total) + 126 QPS insert total + 14 QPS delete total (9:1 ratio)
     // Insert and delete are distributed across 8 threads
@@ -251,7 +292,7 @@ void TestThread(HNSW_Ours<float>* index,
                 continue;
             }
             // Perform search
-            size_t q_idx = query_dist(rng);
+            size_t q_idx = getNextQueryIdx();
             float* query_data = train_queries + q_idx * vecdim;
             int* gt = train_gt + q_idx * gt_dim;
             
@@ -1922,6 +1963,23 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
     std::cout << "Warm-up phase complete. Starting actual test..." << std::endl;
     std::cout << std::endl;
     
+    // Build shuffled query order for schedule-based selection (done once, read-only in threads)
+    std::cout << "=== Building shuffled query schedule ===" << std::endl;
+    g_shuffled_queries.resize(train_number);
+    std::iota(g_shuffled_queries.begin(), g_shuffled_queries.end(), 0);
+    { std::mt19937 srng(42); std::shuffle(g_shuffled_queries.begin(), g_shuffled_queries.end(), srng); }
+    g_queries_minute1 = std::min((size_t)60000, train_number);
+    {
+        size_t remaining     = train_number > g_queries_minute1 ? train_number - g_queries_minute1 : 0;
+        size_t remaining_min = duration_minutes > 1 ? duration_minutes - 1 : 1;
+        g_new_per_minute     = (remaining + remaining_min - 1) / remaining_min;  // ceiling div
+    }
+    g_test_start_time = std::chrono::steady_clock::now();
+    std::cout << "  Minute 1 : " << g_queries_minute1 << " fresh queries" << std::endl;
+    std::cout << "  Minute 2+: " << g_new_per_minute << " new + "
+              << (60000 - std::min((size_t)60000, g_new_per_minute)) << " historical per minute" << std::endl;
+    std::cout << std::endl;
+
     // Start test threads after warm-up
     // FIXED: Create 8 test threads, each with 125 QPS (total 1000 QPS)
     const size_t num_test_threads = 8;  // 8 threads * 125 QPS = 1000 QPS total

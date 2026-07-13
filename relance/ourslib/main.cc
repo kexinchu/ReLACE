@@ -23,6 +23,7 @@
 #include <sstream>
 #include <pthread.h>
 #include <sched.h>
+#include <cstdlib>
 
 using namespace ours;
 
@@ -32,7 +33,7 @@ namespace HyperParams {
     const size_t k = 100;
     const size_t ef_search = 1000;
     const size_t ef_repair = 2000;           // efSearch for repair (live search to find current NN)
-    const size_t repair_topk = 400;          // repair top-N hardest queries per interval [800]
+    size_t repair_topk = 100;                // repair top-N hardest queries per interval [800]
     // Throughput
     const double search_qps_total = 1000.0;
     const double insert_qps_total = 126.0;
@@ -42,11 +43,11 @@ namespace HyperParams {
     size_t hardness_heap_size = repair_topk;  // keep top N hardest queries (overridable via --param_t)
     const size_t hardness_queue_max = 10000; // cap feature queue size
     const size_t batch_predict_size = 64;    // batch size for predictor
-    int repair_interval_sec = 1;             // run repair every N seconds (overridable via --param_k)
+    int repair_interval_sec = 4;             // run repair every N seconds (overridable via --param_k)
     const size_t repair_num_threads = 4;     // parallel NGFix worker threads (pinned to separate CPU cores)
     // Pending delete (overridable via --param_m / --param_n)
-    size_t epoch_duration_ms = 2000;
-    size_t pending_delete_page_num_init = 8;
+    size_t epoch_duration_ms = 4000;
+    size_t pending_delete_page_num_init = 4;
     // Warm-up
     const int warmup_sec = 60;
     const size_t warmup_queries = 1000;
@@ -94,8 +95,29 @@ std::vector<MinuteStats> minute_stats;
 
 // Edge repair statistics (reset per minute)
 std::atomic<size_t> repair_edges_added{0};       // edges added by background repair (NGFix)
-std::atomic<size_t> repair_queries_processed{0};  // queries repaired by background thread
+std::atomic<size_t> repair_queries_processed{0};  // queries repaired by background thread, reset each minute
+std::atomic<size_t> repair_queries_total{0};      // lifetime queries repaired by background thread
 std::atomic<size_t> insert_edges_added{0};        // edges added during insert optimization
+
+fairness::QueryStats g_fairness_query_stats;
+std::string g_dataset_name = "unknown";
+std::string g_config_id = "default";
+int g_seed = 42;
+std::string g_run_summary_file;
+double g_search_qps_total = HyperParams::search_qps_total;
+double g_insert_qps_total = HyperParams::insert_qps_total;
+double g_delete_qps_total = HyperParams::delete_qps_total;
+std::string g_selection_mode = "predicted";
+double g_score_threshold = 0.1;
+std::atomic<size_t> g_selection_candidates{0};
+std::atomic<size_t> g_selection_enqueued{0};
+
+// Query schedule: shuffled permutation + per-minute frontier
+// Built at startup (before test threads launch), read-only afterwards.
+std::vector<size_t> g_shuffled_queries;
+std::chrono::steady_clock::time_point g_test_start_time;
+size_t g_queries_minute1 = 60000;   // fresh queries consumed in minute 1
+size_t g_new_per_minute  = 33222;   // new queries introduced each subsequent minute
 
 // Threshold for identifying newly inserted nodes (set once at startup)
 std::atomic<size_t> g_initial_index_size{0};
@@ -151,6 +173,63 @@ float CalculateRecall(const std::vector<std::pair<float, id_t>>& results, int* g
     return recall;
 }
 
+// Shared repair heap with deduplication (protected by mutex).
+// Uses a sorted multimap (score -> query_idx) + an unordered_map (query_idx -> score) for O(log N) dedup.
+struct RepairHeapItem { float score; size_t query_idx; };
+std::mutex repair_heap_mutex;
+struct DeduplicatedRepairHeap {
+    std::multimap<float, size_t> sorted_map;
+    std::unordered_map<size_t, float> idx_to_score;
+    size_t max_size = 1000;
+
+    size_t size() const { return idx_to_score.size(); }
+
+    void push(float score, size_t query_idx) {
+        auto it = idx_to_score.find(query_idx);
+        if (it != idx_to_score.end()) {
+            if (score > it->second) {
+                auto range = sorted_map.equal_range(it->second);
+                for (auto r = range.first; r != range.second; ++r) {
+                    if (r->second == query_idx) { sorted_map.erase(r); break; }
+                }
+                it->second = score;
+                sorted_map.emplace(score, query_idx);
+            }
+            return;
+        }
+        if (idx_to_score.size() < max_size) {
+            idx_to_score[query_idx] = score;
+            sorted_map.emplace(score, query_idx);
+        } else {
+            auto lowest = sorted_map.begin();
+            if (score > lowest->first) {
+                idx_to_score.erase(lowest->second);
+                sorted_map.erase(lowest);
+                idx_to_score[query_idx] = score;
+                sorted_map.emplace(score, query_idx);
+            }
+        }
+    }
+
+    std::vector<RepairHeapItem> drain_top(size_t n) {
+        std::vector<RepairHeapItem> result;
+        result.reserve(std::min(n, idx_to_score.size()));
+        auto it = sorted_map.end();
+        for (size_t i = 0; i < n && it != sorted_map.begin(); ++i) {
+            --it;
+            result.push_back({it->first, it->second});
+        }
+        for (auto& item : result) {
+            idx_to_score.erase(item.query_idx);
+            auto range = sorted_map.equal_range(item.score);
+            for (auto r = range.first; r != range.second; ++r) {
+                if (r->second == item.query_idx) { sorted_map.erase(r); break; }
+            }
+        }
+        return result;
+    }
+} g_repair_heap;
+
 // Test thread: QPS=1000 search + QPS=140 insert；extract test informations(latency, recall.)
 // gt_dim: number of GT elements per query row (stride for train_gt); when loaded from file may differ from k
 void TestThread(HNSW_Ours<float>* index,
@@ -169,14 +248,54 @@ void TestThread(HNSW_Ours<float>* index,
     size_t rng_seed = std::chrono::steady_clock::now().time_since_epoch().count()
                       ^ std::hash<std::thread::id>{}(std::this_thread::get_id());
     std::mt19937 rng(rng_seed);
-    std::uniform_int_distribution<size_t> query_dist(0, num_train_queries >0 ? num_train_queries - 1 : 0);
     std::uniform_int_distribution<size_t> vector_dist(0, num_additional_vectors >0 ? num_additional_vectors - 1 : 0);
+
+    // Schedule-based query selection:
+    //   Minute 1  (t < 60s)  : pick uniformly from shuffled[0 .. g_queries_minute1)
+    //   Minute m  (m >= 2)   : g_new_per_minute new queries + fill to 60k from history
+    auto getNextQueryIdx = [&]() -> size_t {
+        const size_t N = g_shuffled_queries.size();
+        if (N == 0) return 0;
+
+        double elapsed_s = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - g_test_start_time).count();
+        size_t minute_idx = static_cast<size_t>(elapsed_s / 60.0);  // 0-based
+
+        if (minute_idx == 0 || g_queries_minute1 >= N) {
+            // Minute 1: fresh queries only
+            size_t hi = std::min(g_queries_minute1, N);
+            std::uniform_int_distribution<size_t> d(0, hi - 1);
+            return g_shuffled_queries[d(rng)];
+        }
+
+        // Frontier for the PREVIOUS minute (all queries seen so far)
+        size_t frontier_prev = std::min(N,
+            g_queries_minute1 + (minute_idx - 1) * g_new_per_minute);
+        // Frontier for the CURRENT minute (newly introduced this minute)
+        size_t frontier_curr = std::min(N,
+            g_queries_minute1 + minute_idx * g_new_per_minute);
+
+        size_t n_new = frontier_curr - frontier_prev;  // may be 0 if pool exhausted
+
+        // Decide new vs historical with exact ratio: n_new / 60000
+        std::uniform_int_distribution<size_t> coin(0, 59999);
+        if (n_new > 0 && coin(rng) < n_new) {
+            // New: pick from [frontier_prev, frontier_curr)
+            std::uniform_int_distribution<size_t> d(frontier_prev, frontier_curr - 1);
+            return g_shuffled_queries[d(rng)];
+        } else {
+            // Historical: pick from [0, frontier_prev) — fall back to curr if empty
+            size_t hi = (frontier_prev > 0) ? frontier_prev : frontier_curr;
+            std::uniform_int_distribution<size_t> d(0, hi - 1);
+            return g_shuffled_queries[d(rng)];
+        }
+    };
     
     // Rate control: 125 QPS per thread (8 threads = 1000 QPS total) + 126 QPS insert total + 14 QPS delete total (9:1 ratio)
     // Insert and delete are distributed across 8 threads
-    const double search_interval_ms = 1000.0 / 125.0;   // 8ms per search (125 QPS per thread, 8 threads = 1000 QPS total)
-    const double insert_interval_ms = 1000.0 / (126.0 / 8.0);  // ~63.5ms per insert per thread (126/8 = 15.75 QPS per thread, 8 threads = 126 QPS total)
-    const double delete_interval_ms = 1000.0 / (14.0 / 8.0);   // ~571ms per delete per thread (14/8 = 1.75 QPS per thread, 8 threads = 14 QPS total)
+    const double search_interval_ms = 1000.0 / (g_search_qps_total / HyperParams::num_search_threads);
+    const double insert_interval_ms = 1000.0 / (g_insert_qps_total / HyperParams::num_search_threads);
+    const double delete_interval_ms = 1000.0 / (g_delete_qps_total / HyperParams::num_search_threads);
     
     auto last_search_time = std::chrono::steady_clock::now();
     auto last_insert_time = std::chrono::steady_clock::now();
@@ -202,7 +321,7 @@ void TestThread(HNSW_Ours<float>* index,
                 continue;
             }
             // Perform search
-            size_t q_idx = query_dist(rng);
+            size_t q_idx = getNextQueryIdx();
             float* query_data = train_queries + q_idx * vecdim;
             int* gt = train_gt + q_idx * gt_dim;
             
@@ -255,6 +374,23 @@ void TestThread(HNSW_Ours<float>* index,
                 {
                     std::lock_guard<std::mutex> lock(stats_mutex);
                     query_results_buffer.push_back({q_idx, recall, ndc, latency_ms});
+                }
+                g_fairness_query_stats.add(latency_ms, recall);
+
+                if (g_selection_mode == "oracle" || g_selection_mode == "random") {
+                    float selection_score = 0.0f;
+                    if (g_selection_mode == "oracle") {
+                        selection_score = 1.0f - recall;
+                    } else {
+                        selection_score = std::generate_canonical<float, 24>(rng);
+                    }
+                    g_selection_candidates.fetch_add(1);
+                    if (selection_score > g_score_threshold) {
+                        std::lock_guard<std::mutex> lock(repair_heap_mutex);
+                        g_repair_heap.max_size = HyperParams::hardness_heap_size;
+                        g_repair_heap.push(selection_score, q_idx);
+                        g_selection_enqueued.fetch_add(1);
+                    }
                 }
 
                 // Store search top-k as dynamic GT for repair thread
@@ -523,72 +659,6 @@ void TestThread(HNSW_Ours<float>* index,
     }
 }
 
-// Shared repair heap with deduplication (protected by mutex).
-// Uses a sorted multimap (score → query_idx) + an unordered_map (query_idx → score) for O(log N) dedup.
-struct RepairHeapItem { float score; size_t query_idx; };
-std::mutex repair_heap_mutex;
-struct DeduplicatedRepairHeap {
-    // Sorted by score ascending (begin() = lowest score = eviction candidate)
-    std::multimap<float, size_t> sorted_map;       // score → query_idx
-    std::unordered_map<size_t, float> idx_to_score; // query_idx → current score (dedup)
-    size_t max_size = 1000;
-
-    size_t size() const { return idx_to_score.size(); }
-
-    // Push with dedup: if query_idx exists, update score if higher; otherwise insert.
-    // Maintains max_size bound by evicting lowest-score entry.
-    void push(float score, size_t query_idx) {
-        auto it = idx_to_score.find(query_idx);
-        if (it != idx_to_score.end()) {
-            // Already exists: update only if new score is higher
-            if (score > it->second) {
-                // Remove old entry from sorted_map
-                auto range = sorted_map.equal_range(it->second);
-                for (auto r = range.first; r != range.second; ++r) {
-                    if (r->second == query_idx) { sorted_map.erase(r); break; }
-                }
-                it->second = score;
-                sorted_map.emplace(score, query_idx);
-            }
-            return;
-        }
-        // New query_idx
-        if (idx_to_score.size() < max_size) {
-            idx_to_score[query_idx] = score;
-            sorted_map.emplace(score, query_idx);
-        } else {
-            // Evict lowest score if new score is higher
-            auto lowest = sorted_map.begin();
-            if (score > lowest->first) {
-                idx_to_score.erase(lowest->second);
-                sorted_map.erase(lowest);
-                idx_to_score[query_idx] = score;
-                sorted_map.emplace(score, query_idx);
-            }
-        }
-    }
-
-    // Drain top-N highest-score items (from the end of sorted_map)
-    std::vector<RepairHeapItem> drain_top(size_t n) {
-        std::vector<RepairHeapItem> result;
-        result.reserve(std::min(n, idx_to_score.size()));
-        auto it = sorted_map.end();
-        for (size_t i = 0; i < n && it != sorted_map.begin(); ++i) {
-            --it;
-            result.push_back({it->first, it->second});
-        }
-        // Remove drained items
-        for (auto& item : result) {
-            idx_to_score.erase(item.query_idx);
-            auto range = sorted_map.equal_range(item.score);
-            for (auto r = range.first; r != range.second; ++r) {
-                if (r->second == item.query_idx) { sorted_map.erase(r); break; }
-            }
-        }
-        return result;
-    }
-} g_repair_heap;
-
 // Cooldown removed — allow queries to be re-repaired freely
 
 // Scoring thread: drain hardness_feature_queue → predict → push to g_repair_heap.
@@ -644,9 +714,11 @@ void HardnessScoringThread(HNSW_Ours<float>* index,
                 g_repair_heap.max_size = heap_size;
                 for (size_t i = 0; i < query_idx_batch.size(); ++i) {
                     float score = 1.0f - pred_scores[i];  // 原始model输出是 pred_score[i] = recall，这里转换为hardness [1-hardness]
-                    if (score > 0.1f) {
+                    g_selection_candidates.fetch_add(1);
+                    if (score > g_score_threshold) {
                         g_repair_heap.push(score, query_idx_batch[i]);
                         pushed++;
+                        g_selection_enqueued.fetch_add(1);
                     }
                 }
             }
@@ -743,6 +815,7 @@ void HardnessRepairThread(HNSW_Ours<float>* index,
             size_t batch_repaired = atomic_repaired.load();
             total_repaired += batch_repaired;
             repair_queries_processed.fetch_add(batch_repaired);
+            repair_queries_total.fetch_add(batch_repaired);
 
             // Diagnostic: track unique queries
             for (auto& item : to_repair) {
@@ -1349,6 +1422,8 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
             paths["hardness_model_path"] = argv[++i];
         if(arg == "--repair_cpu_core" && i + 1 < argc)
             paths["repair_cpu_core"] = argv[++i];
+        if(arg == "--repair_topk" && i + 1 < argc)
+            paths["repair_topk"] = argv[++i];
         if(arg == "--param_k" && i + 1 < argc)
             paths["param_k"] = argv[++i];
         if(arg == "--param_t" && i + 1 < argc)
@@ -1357,6 +1432,24 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
             paths["param_m"] = argv[++i];
         if(arg == "--param_n" && i + 1 < argc)
             paths["param_n"] = argv[++i];
+        if(arg == "--dataset" && i + 1 < argc)
+            paths["dataset"] = argv[++i];
+        if(arg == "--config_id" && i + 1 < argc)
+            paths["config_id"] = argv[++i];
+        if(arg == "--seed" && i + 1 < argc)
+            paths["seed"] = argv[++i];
+        if(arg == "--run_summary_file" && i + 1 < argc)
+            paths["run_summary_file"] = argv[++i];
+        if(arg == "--search_qps" && i + 1 < argc)
+            paths["search_qps"] = argv[++i];
+        if(arg == "--insert_qps" && i + 1 < argc)
+            paths["insert_qps"] = argv[++i];
+        if(arg == "--delete_qps" && i + 1 < argc)
+            paths["delete_qps"] = argv[++i];
+        if(arg == "--selection_mode" && i + 1 < argc)
+            paths["selection_mode"] = argv[++i];
+        if(arg == "--score_threshold" && i + 1 < argc)
+            paths["score_threshold"] = argv[++i];
     }
 
     // Default values
@@ -1372,6 +1465,8 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
     size_t ef_search = HyperParams::ef_search;
     if (paths.count("repair_cpu_core"))
         HyperParams::repair_cpu_core = std::stoi(paths["repair_cpu_core"]);
+    if (paths.count("repair_topk"))
+        HyperParams::repair_topk = static_cast<size_t>(std::stoi(paths["repair_topk"]));
     // Override k/t/m/n from command line
     if (paths.count("param_k"))
         HyperParams::repair_interval_sec = std::stoi(paths["param_k"]);
@@ -1381,6 +1476,22 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
         HyperParams::epoch_duration_ms = static_cast<size_t>(std::stoi(paths["param_m"]));
     if (paths.count("param_n"))
         HyperParams::pending_delete_page_num_init = static_cast<size_t>(std::stoi(paths["param_n"]));
+    if (paths.count("dataset")) g_dataset_name = paths["dataset"];
+    if (paths.count("config_id")) g_config_id = paths["config_id"];
+    if (paths.count("seed")) g_seed = std::stoi(paths["seed"]);
+    if (paths.count("run_summary_file")) g_run_summary_file = paths["run_summary_file"];
+    if (paths.count("search_qps")) g_search_qps_total = std::stod(paths["search_qps"]);
+    if (paths.count("insert_qps")) g_insert_qps_total = std::stod(paths["insert_qps"]);
+    if (paths.count("delete_qps")) g_delete_qps_total = std::stod(paths["delete_qps"]);
+    if (paths.count("selection_mode")) g_selection_mode = paths["selection_mode"];
+    if (paths.count("score_threshold")) g_score_threshold = std::stod(paths["score_threshold"]);
+    if (g_selection_mode == "less_selective") {
+        g_selection_mode = "predicted";
+        if (!paths.count("score_threshold")) g_score_threshold = 0.05;
+    } else if (g_selection_mode == "more_selective") {
+        g_selection_mode = "predicted";
+        if (!paths.count("score_threshold")) g_score_threshold = 0.20;
+    }
 
     std::cout << "=== Runtime Update End-to-End Test ===" << std::endl;
     std::cout << "Base index: " << base_index_path << std::endl;
@@ -1390,9 +1501,11 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
     std::cout << "K: " << k << std::endl;
     std::cout << "ef_search: " << ef_search << std::endl;
     std::cout << "Duration: " << duration_minutes << " minutes" << std::endl;
-    std::cout << "Search QPS: 1000" << std::endl;
-    std::cout << "Insert QPS: 126" << std::endl;
-    std::cout << "Delete QPS: 14 (9:1 ratio with insert)" << std::endl;
+    std::cout << "Search QPS: " << g_search_qps_total << std::endl;
+    std::cout << "Insert QPS: " << g_insert_qps_total << std::endl;
+    std::cout << "Delete QPS: " << g_delete_qps_total << std::endl;
+    std::cout << "Selection mode: " << g_selection_mode
+              << " (score_threshold=" << g_score_threshold << ")" << std::endl;
     std::cout << "Graph fixes: ENABLED (NGFixOptimized during insert + ConnectivityEnhancementThread)" << std::endl;
     std::cout << std::endl;
     
@@ -1566,11 +1679,15 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
     std::cout << "=== Loading Index (for testing) ===" << std::endl;
     auto index = new HNSW_Ours<float>(metric, base_index_path, false);
     index->printGraphInfo();
-    if(paths.count("hardness_model_path") && !paths["hardness_model_path"].empty()) {
+    bool needs_predictor = (g_selection_mode == "predicted");
+    if(needs_predictor && paths.count("hardness_model_path") && !paths["hardness_model_path"].empty()) {
         if(index->loadHardnessPredictor(paths["hardness_model_path"]))
             std::cout << "Hardness predictor loaded (background repair)" << std::endl;
         else
             std::cerr << "Failed to load hardness model" << std::endl;
+    } else if (needs_predictor) {
+        std::cerr << "WARNING: predicted selection requested without --hardness_model_path; falling back to oracle recall selection." << std::endl;
+        g_selection_mode = "oracle";
     }
     
     // Check if we need to resize for inserts
@@ -1581,7 +1698,7 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
     
     // Calculate required capacity: ensure enough for test duration
     // 126 QPS insert = 126 * 60 = 7560 inserts per minute
-    size_t inserts_needed = (duration_minutes + 1) * 60 * 126;  // Total inserts in test duration
+    size_t inserts_needed = (size_t)((duration_minutes + 1) * 60 * g_insert_qps_total);
     size_t target_max = 12000000;  // Minimum target capacity
     size_t required_max = current_n + inserts_needed + 500000;  // Add 500K buffer for safety
     
@@ -1692,10 +1809,12 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
     // Start background threads: scoring (queue->predict->heap) + repair (heap->NGFix parallel)
     std::thread scoring_thread_1, scoring_thread_2;
     std::thread repair_thread;
-    if (index->hasHardnessPredictor()) {
+    if (g_selection_mode == "predicted" && index->hasHardnessPredictor()) {
         int base_core = HyperParams::repair_cpu_core;
         scoring_thread_1 = std::thread(HardnessScoringThread, index, vecdim, 0, base_core);
         scoring_thread_2 = std::thread(HardnessScoringThread, index, vecdim, 1, base_core >= 0 ? base_core + 1 : -1);
+        repair_thread = std::thread(HardnessRepairThread, index, train_query, train_gt, gt_dim, train_number, vecdim, k);
+    } else if (g_selection_mode == "oracle" || g_selection_mode == "random") {
         repair_thread = std::thread(HardnessRepairThread, index, train_query, train_gt, gt_dim, train_number, vecdim, k);
     } else {
         repair_thread = std::thread(ConnectivityEnhancementThread, index, train_query, train_gt, gt_dim, train_number, vecdim, k, ef_search);
@@ -1731,6 +1850,23 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
     std::cout << "Warm-up phase complete. Starting actual test..." << std::endl;
     std::cout << std::endl;
     
+    // Build shuffled query order for schedule-based selection (done once, read-only in threads)
+    std::cout << "=== Building shuffled query schedule ===" << std::endl;
+    g_shuffled_queries.resize(train_number);
+    std::iota(g_shuffled_queries.begin(), g_shuffled_queries.end(), 0);
+    { std::mt19937 srng(g_seed); std::shuffle(g_shuffled_queries.begin(), g_shuffled_queries.end(), srng); }
+    g_queries_minute1 = std::min((size_t)60000, train_number);
+    {
+        size_t remaining     = train_number > g_queries_minute1 ? train_number - g_queries_minute1 : 0;
+        size_t remaining_min = duration_minutes > 1 ? duration_minutes - 1 : 1;
+        g_new_per_minute     = (remaining + remaining_min - 1) / remaining_min;  // ceiling div
+    }
+    g_test_start_time = std::chrono::steady_clock::now();
+    std::cout << "  Minute 1 : " << g_queries_minute1 << " fresh queries" << std::endl;
+    std::cout << "  Minute 2+: " << g_new_per_minute << " new + "
+              << (60000 - std::min((size_t)60000, g_new_per_minute)) << " historical per minute" << std::endl;
+    std::cout << std::endl;
+
     // Start test threads after warm-up
     // FIXED: Create 8 test threads, each with 125 QPS (total 1000 QPS)
     const size_t num_test_threads = 8;  // 8 threads * 125 QPS = 1000 QPS total
@@ -1775,8 +1911,6 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
     stats_thread.join();
     adaptive_params_thread.join();
     
-    delete index;
-    
     std::cout << "\n=== Test Complete ===" << std::endl;
     std::cout << "Total searches: " << total_searches.load() << std::endl;
     std::cout << "Total inserts (attempted): " << total_inserts.load() << std::endl;
@@ -1791,6 +1925,42 @@ int RunRuntimeUpdateService(int argc, char* argv[]) {
     std::cout << "Initial index size: " << initial_index_size << std::endl;
     std::cout << "Final index size: " << final_index_size << std::endl;
     std::cout << "Index size increase: " << index_size_increase << std::endl;
+    std::cout << "Selection candidates: " << g_selection_candidates.load()
+              << ", enqueued_for_repair=" << g_selection_enqueued.load()
+              << ", repaired=" << repair_queries_total.load()
+              << std::endl;
+
+    auto fairness_snapshot = g_fairness_query_stats.snapshot();
+    double wall_seconds = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - g_test_start_time).count();
+    double goodput_qps = wall_seconds > 0.0 ? (double)fairness_snapshot.query_count / wall_seconds : 0.0;
+    double maintenance_budget = wall_seconds > 0.0 ? index->GetMaintenanceBusySeconds() / wall_seconds : 0.0;
+    std::cout << "\n=== Fairness Summary ===" << std::endl;
+    std::cout << "Queries: " << fairness_snapshot.query_count
+              << ", recall@K=" << std::fixed << std::setprecision(6) << fairness_snapshot.mean_recall
+              << ", avg=" << fairness_snapshot.avg_latency_ms
+              << " ms, p95=" << fairness_snapshot.p95_latency_ms
+              << " ms, p99=" << fairness_snapshot.p99_latency_ms
+              << " ms, p99.9=" << fairness_snapshot.p999_latency_ms
+              << " ms, goodput=" << goodput_qps
+              << " qps, maintenance_budget=" << maintenance_budget
+              << " core-s/s" << std::endl;
+    if (!g_run_summary_file.empty()) {
+        std::ostringstream notes;
+        notes << "relance_runtime;selection=" << g_selection_mode
+              << ";threshold=" << g_score_threshold
+              << ";candidates=" << g_selection_candidates.load()
+              << ";enqueued=" << g_selection_enqueued.load()
+              << ";repaired=" << repair_queries_total.load()
+              << ";repair_interval_sec=" << HyperParams::repair_interval_sec
+              << ";repair_topk=" << HyperParams::repair_topk;
+        fairness::appendRunSummary(
+            g_run_summary_file, g_dataset_name, "ReLACE", g_config_id, g_seed,
+            wall_seconds / 3600.0, fairness_snapshot, goodput_qps, maintenance_budget,
+            "n/a", g_selection_mode, "selective", notes.str());
+    }
+
+    delete index;
     
     // Verify inserts actually happened
     if(successful_inserts.load() == 0) {

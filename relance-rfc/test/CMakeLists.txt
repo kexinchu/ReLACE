@@ -10,4 +10,6 @@ add_executable(test_runtime_update_end2end_ngfix   test_runtime_update_end2end_n
 add_executable(test_runtime_update_end2end_multi_ef   test_runtime_update_end2end_multi_ef.cc ../ourslib/utils/ssd_storage.cc)
 add_executable(test_index_baseline_performance   test_index_baseline_performance.cc)
 add_executable(test_lightgbm_predictor_correlation   test_lightgbm_predictor_correlation.cc ../ourslib/utils/lightgbm_predictor.cc)
+add_executable(test_multi_thread   test_multi_thread.cc ../ourslib/main_multi_t.cc ../ourslib/utils/lightgbm_predictor.cc ../ourslib/utils/ssd_storage.cc)
+target_compile_definitions(test_multi_thread PRIVATE TEST_OURS_RUN_SERVICE)
 

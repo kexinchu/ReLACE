@@ -1,0 +1,18 @@
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\caption{Repair selectivity ablation on LAION-10M. All metrics are measured over the full dynamic run.}
+\label{tab:repair-selectivity-ablation}
+\begin{tabular}{lrrrrrrrrr}
+\toprule
+Policy & Thr. & Recall@10 & Budget & Repairs & Avg & P99 & P99.9 & Goodput & Skipped \\
+\midrule
+Oracle & 0.100 & 0.9369 & 0.169 & 449900 & 16.13 & 27.44 & 32.09 & 269.7 & 51.9\% \\
+Predicted score & 0.965 & 0.9362 & 0.182 & 433356 & 18.25 & 25.41 & 29.98 & 219.1 & 88.3\% \\
+Random & 0.100 & 0.9351 & 0.180 & 449900 & 17.96 & 25.59 & 31.96 & 226.2 & 10.0\% \\
+Less selective & 0.950 & 0.9353 & 0.180 & 449900 & 18.12 & 25.77 & 32.67 & 223.1 & 1.8\% \\
+More selective & 0.970 & 0.9352 & 0.178 & 149929 & 18.30 & 25.49 & 29.74 & 217.3 & 96.2\% \\
+\bottomrule
+\end{tabular}
+\end{table}

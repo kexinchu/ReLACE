@@ -1,0 +1,28 @@
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{ReLACE controller and maintenance parameters used in the main dynamic experiments. The main experiments do not use a PID/RL controller; maintenance parameters are fixed across datasets.}
+\label{tab:relace-controller-repro}
+\begin{tabular}{lll}
+\toprule
+Component & Parameter & Value \\
+\midrule
+Controller & Controller type & Fixed-parameter controller \\
+Controller & PID gains $(K_p,K_i,K_d)$ & N/A; PID is not used \\
+Controller & Dataset-specific tuning & None \\
+Repair scheduling & Repair interval $k$ & 4 s \\
+Repair scheduling & Repair heap size $t$ & 100 queries \\
+Repair scheduling & Repair batch cap & 100 queries per interval \\
+Repair scheduling & Repair worker threads & 4 \\
+Repair search & Repair efSearch & 2000 \\
+Hardness scoring & Prediction batch size & 64 queries \\
+Hardness scoring & Feature queue cap & 10,000 queries \\
+Cleanup & Pending-delete epoch $m$ & 4000 ms \\
+Cleanup & Pages sampled per epoch $n$ & 4 \\
+Workload control & Warm-up & 60 s \\
+Workload control & Search threads & 8 \\
+\bottomrule
+\end{tabular}
+\end{table}
+

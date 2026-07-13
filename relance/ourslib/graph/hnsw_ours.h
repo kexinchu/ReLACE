@@ -23,6 +23,7 @@
 #include "../utils/visited_list.h"
 #include "../utils/ssd_storage.h"
 #include "../utils/lightgbm_predictor.h"
+#include "../utils/fairness_stats.h"
 #include "../metric/l2.h"
 #include "../metric/ip.h"
 
@@ -304,6 +305,10 @@ public:
     std::thread lazy_delete_thread;
     std::atomic<bool> should_stop_lazy_delete{false};
     std::atomic<bool> lazy_delete_enabled{false};
+    std::atomic<bool> disable_delete_repair{false};      // ablation: skip NGFixOptimized in RealDeleteNode
+    std::atomic<bool> disable_insert_ngfix_salvage{false}; // ablation: skip evicted-edge salvage into ngfix during insert
+    std::atomic<bool> insert_use_base_graph_only{false};   // ablation: insert search only traverses base edges (no ngfix)
+    std::atomic<bool> use_flag_only_delete{false};         // ablation: flag-only delete (no RealDeleteNode, like NGFix)
     
     // Pending delete mechanism for expired additional edges (page-based approach)
     std::shared_mutex pending_delete_lock;  // Lock for pending_delete_nodes set (for tracking, not for search)
@@ -325,6 +330,7 @@ public:
     std::atomic<size_t> pending_delete_edges_removed{0};
     std::atomic<size_t> pending_delete_edges_checked{0};
     std::atomic<size_t> pending_delete_nodes_processed{0};
+    std::atomic<uint64_t> maintenance_busy_ns{0};
 
     // Adaptive deletion rate: fed by caller based on net_edge_change per minute
     std::atomic<int64_t> recent_net_edge_change{0};
@@ -739,7 +745,9 @@ public:
     // Returns search results for potential reuse (e.g., for NGFixOptimized)
     std::vector<std::pair<float, id_t> > HNSWBottomLayerInsertion(T* data, id_t cur_id, size_t efC) {
         size_t NDC = 0;
-        auto res = searchKnn(data, efC, efC, NDC);
+        auto res = insert_use_base_graph_only.load()
+            ? searchKnnBaseGraphConstruction(data, efC, efC, NDC)
+            : searchKnn(data, efC, efC, NDC);
         // Vamana-style RobustPrune: distance priority + occlusion diversity
         auto prune_candidates = res;
         auto neighbors = RobustPrune(cur_id, prune_candidates, robust_prune_alpha_, M0);
@@ -797,6 +805,7 @@ public:
                         ngfix_set.insert(nb_ptr[ni]);
                     }
 
+                    if (!disable_insert_ngfix_salvage.load()) {
                     for (auto& [_, evicted_id] : candidates) {
                         if (selected_set.count(evicted_id)) continue;
                         if (evicted_id == cur_id) continue;
@@ -805,6 +814,7 @@ public:
                         // Also collect for cur_id's ngfix (connectivity inheritance)
                         evicted_for_cur.push_back(evicted_id);
                     }
+                    }
                 }
 
                 Graph[neighbor_id].replace_base_graph_neighbors(selected);
@@ -812,10 +822,8 @@ public:
         }
 
         // Add evicted edges to cur_id's ngfix area (connectivity inheritance).
-        // These are nodes that were previously reachable via cur_id's neighbors
-        // but got evicted to make room for cur_id. By inheriting them, cur_id
-        // acts as a bridge: searches reaching cur_id can still discover these nodes.
-        if (!evicted_for_cur.empty()) {
+        // Skipped when disable_insert_ngfix_salvage=true (cleanup_only ablation).
+        if (!disable_insert_ngfix_salvage.load() && !evicted_for_cur.empty()) {
             std::unique_lock<std::shared_mutex> lock(node_locks[cur_id]);
             for (id_t eid : evicted_for_cur) {
                 if (eid < max_elements && eid != cur_id) {
@@ -993,15 +1001,21 @@ public:
             delete_ids.insert(id);
         }
         set_deleted(id);
-        
+
+        // Flag-only mode: just mark + decrement n, no edge cleanup (like NGFix)
+        if (use_flag_only_delete.load()) {
+            n.fetch_sub(1);
+            return;
+        }
+
         // Add to lazy delete heap with current access time (or delete time if never accessed)
         {
             std::unique_lock<std::shared_mutex> lock(lazy_delete_lock);
             auto now = std::chrono::steady_clock::now();
             auto last_access = node_access_times.find(id);
-            auto access_time = (last_access != node_access_times.end()) ? 
+            auto access_time = (last_access != node_access_times.end()) ?
                               last_access->second : now;  // Use last access time, or now if never accessed
-            
+
             DeletedNodeInfo info;
             info.node_id = id;
             info.last_access_time = access_time;
@@ -1079,7 +1093,8 @@ public:
 
         // Step 3: Use NGFixOptimized to optimize connectivity among x's neighbors
         // Treat x as a query, its neighbors as the NN set (GT)
-        if (neighbor_vec.size() >= 2 && x_data != nullptr) {
+        // Skipped when disable_delete_repair=true (cleanup_only ablation mode).
+        if (!disable_delete_repair.load() && neighbor_vec.size() >= 2 && x_data != nullptr) {
             try {
                 size_t nq = std::min(neighbor_vec.size(), (size_t)MAX_Nq);
                 int* gt_array = new int[nq];
@@ -1635,6 +1650,7 @@ public:
     // Optimized NGFix with grouped EH calculation
     // Returns the number of edges actually attempted to add
     size_t NGFixOptimized(T* query, int* gt, size_t Nq = 100, size_t Kh = 100, bool min_eh_first = false) {
+        fairness::BusyTimer maintenance_timer(maintenance_busy_ns);
         if(Nq > MAX_Nq) {
             throw std::runtime_error("Error: Nq >= MAX_Nq.");
         }
@@ -1708,6 +1724,7 @@ public:
 
     // Original NGFix
     void NGFix(T* query, int* gt, size_t Nq = 100, size_t Kh = 100) {
+        fairness::BusyTimer maintenance_timer(maintenance_busy_ns);
         if(Nq > MAX_Nq) {
             throw std::runtime_error("Error: Nq >= MAX_Nq.");
         }
@@ -2399,6 +2416,7 @@ public:
                     break;
                 }
                 try {
+                    fairness::BusyTimer maintenance_timer(maintenance_busy_ns);
                     RealDeleteNode(node_id);
                 } catch(...) {
                     // Skip if error
@@ -2427,7 +2445,10 @@ public:
             size_t pages = page_num.load(std::memory_order_acquire);
             
             // Step 1: Randomly select pages and mark nodes in those pages as pending delete
-            MarkNodesForDeletionByPages(pages);
+            {
+                fairness::BusyTimer maintenance_timer(maintenance_busy_ns);
+                MarkNodesForDeletionByPages(pages);
+            }
             
             // Step 2: Clear in-serve edges from previous epoch
             // Note: We don't flush thread buffers here - they will be flushed naturally
@@ -2442,7 +2463,10 @@ public:
             }
             
             // Step 5: At epoch end, remove additional edges that are not in in-serve set
-            CleanupPendingDeleteEdges();
+            {
+                fairness::BusyTimer maintenance_timer(maintenance_busy_ns);
+                CleanupPendingDeleteEdges();
+            }
             
             // Step 6: Flush dirty pages to SSD (if using SSD storage)
             if(use_ssd_storage_ && ssd_storage_) {
@@ -2653,6 +2677,10 @@ public:
         stats.total_set_insert_time_ns = total_set_insert_time_ns.load();
         return stats;
     }
+
+    double GetMaintenanceBusySeconds() const {
+        return (double)maintenance_busy_ns.load(std::memory_order_relaxed) / 1e9;
+    }
     
     // Load hardness predictor model
     bool loadHardnessPredictor(const std::string& model_path, size_t max_trees = 200) {
@@ -2679,5 +2707,4 @@ public:
 };
 
 } // namespace ours
-
 

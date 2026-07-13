@@ -1,0 +1,3 @@
+timestamp,query_count,avg_recall,avg_ndc,avg_latency_ms,latency_p95_ms,latency_p99_ms,total_searches,total_inserts,successful_inserts,failed_inserts,total_deletes,successful_deletes,failed_deletes,index_size,repair_edges_added,repair_queries,insert_edges_added,pending_edges_removed,pending_edges_checked,net_edge_change
+2026-03-27 23:01:00,54348,0.978562,17849.8,8.10918,10.908,12.123,54363,7560,7560,0,840,840,0,8006736,0,0,0,24997,319882,-24997
+2026-03-27 23:02:00,53662,0.978704,17853.9,8.20231,11.116,13.658,108021,15120,15120,0,1680,1680,0,8013472,0,0,0,4588,164087,-4588

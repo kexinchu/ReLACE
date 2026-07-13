@@ -14,6 +14,7 @@
 #include "ngfixlib/metric/ip.h"
 #include "ngfixlib/metric/rabitq.h"
 #include "rabitqlib/quantization/rabitq.hpp"
+#include "../../../relance/ourslib/utils/fairness_stats.h"
 
 static const size_t MAX_Nq = 200;
 static const size_t MAX_S = 200;
@@ -55,6 +56,7 @@ public:
     
     std::shared_mutex delete_lock;
     std::unordered_set<id_t> delete_ids;
+    std::atomic<uint64_t> maintenance_busy_ns{0};
 
     size_t size_per_element = 0;
 
@@ -352,6 +354,7 @@ public:
 
     // remove r% NGFix edges
     void PartialRemoveEdges(float r) {
+        fairness::BusyTimer maintenance_timer(maintenance_busy_ns);
         for(int i = 0; i < n; ++i) {
             std::unique_lock <std::shared_mutex> lock(node_locks[i]);
             auto neighbors = Graph[i].neighbors;
@@ -379,6 +382,7 @@ public:
 
     // You can replace the data corresponding to the deleted ID with a new vector and re-insert it after calling DeleteAllFlagNodesByNGFix.
     void DeleteAllFlagPointsByNGFix(size_t efC_delete = 500, size_t Threads = 32) {
+        fairness::BusyTimer maintenance_timer(maintenance_busy_ns);
         std::unordered_set<id_t> ids;
         {
             std::unique_lock <std::shared_mutex> lock(delete_lock);
@@ -394,8 +398,10 @@ public:
         for(auto deleted_id : ids) {
             if(deleted_id >= n) continue;
             deleted_node_neighbors[deleted_id] = std::unordered_set<id_t>();
-            
+
             // Get outgoing neighbors (nodes that deleted_id points to)
+            // Lock needed: concurrent insert may modify this node's neighbor list
+            std::shared_lock <std::shared_mutex> lock(node_locks[deleted_id]);
             auto [outs, sz, st] = getNeighbors(deleted_id);
             for(int j = st; j < st + sz; ++j) {
                 id_t neighbor_id = outs[j];
@@ -404,13 +410,15 @@ public:
                 }
             }
         }
-        
+
         // Then, collect incoming neighbors (nodes that point to deleted nodes)
         // Scan all nodes once to find incoming edges
         #pragma omp parallel for schedule(dynamic) num_threads(Threads)
         for(int i = 0; i < n; ++i) {
             if(ids.find(i) != ids.end()) continue; // Skip deleted nodes
-            
+
+            // Lock needed: concurrent insert/search may access this node
+            std::shared_lock <std::shared_mutex> lock_i(node_locks[i]);
             auto [i_outs, i_sz, i_st] = getNeighbors(i);
             for(int j = i_st; j < i_st + i_sz; ++j) {
                 id_t neighbor_id = i_outs[j];
@@ -427,8 +435,11 @@ public:
         }
 
         // Step 2: Delete corresponding edges
+        // Lock needed: concurrent search reads neighbor lists via shared_lock,
+        // so we must hold unique_lock when modifying neighbor arrays.
         #pragma omp parallel for schedule(dynamic) num_threads(Threads)
         for(int i = 0; i < n; ++i) {
+            std::unique_lock <std::shared_mutex> lock_i(node_locks[i]);
             if(ids.find(i) != ids.end()) {
                 Graph[i].delete_node();
             } else {
@@ -452,7 +463,7 @@ public:
                     }
                 }
 
-                Graph[i].replace_ngfix_neighbors(new_neighbors); 
+                Graph[i].replace_ngfix_neighbors(new_neighbors);
                 Graph[i].replace_base_graph_neighbors(new_neighbors2);
             }
         }
@@ -688,6 +699,7 @@ public:
     }
 
     void NGFix(T* query, int* gt, size_t Nq = 100, size_t Kh = 100) {
+        fairness::BusyTimer maintenance_timer(maintenance_busy_ns);
         if(Nq > MAX_Nq) {
             throw std::runtime_error("Error: Nq >= MAX_Nq.");
         }
@@ -767,6 +779,7 @@ public:
        For simplicity, we perform only one round of RFix. 
     */
     void RFix(T* query, int* gt, size_t Nq = 10, size_t efC = 1500) {
+        fairness::BusyTimer maintenance_timer(maintenance_busy_ns);
         size_t ndc = 0;
         size_t k = 1;
         auto result = searchKnn(query, k, Nq, ndc);
@@ -844,6 +857,10 @@ public:
         }
         entry_point = ep;
         delete []centroid;
+    }
+
+    double GetMaintenanceBusySeconds() const {
+        return (double)maintenance_busy_ns.load(std::memory_order_relaxed) / 1e9;
     }
 
     // only used for construction (query_data.bits == base_data.bits)

@@ -1,0 +1,10 @@
+stage,panel,config_id,rebuild_interval,throttle_level,repair_batch_or_budget,repair_query_count,repair_efC,num_rebuild_threads,run_minutes,notes
+coarse,both,ngfix_i40_light_medium,40,light,medium,1000000,1200,8,60,conservative budget-side anchor
+coarse,budget,ngfix_i20_light_medium,20,light,medium,1000000,1200,8,60,low budget candidate
+coarse,both,ngfix_i20_medium_medium,20,medium,medium,1000000,1200,16,60,middle operating point
+coarse,both,ngfix_i10_medium_medium,10,medium,medium,1000000,1200,16,60,more frequent middle point
+coarse,recall,ngfix_i10_heavy_medium,10,heavy,medium,1000000,1200,32,60,aggressive recall-side candidate
+coarse,recall,ngfix_i5_heavy_medium,5,heavy,medium,1000000,1200,32,60,most aggressive coarse point
+fallback_recall,recall,ngfix_i5_unthrottled_medium,5,unthrottled,medium,1000000,1200,48,60,only if 5/heavy/medium misses ReLACE recall by more than 0.3 pp
+fallback_recall,recall,ngfix_i10_heavy_large,10,heavy,large,2000000,1500,32,60,only if recall is still too low and budget can rise
+fallback_budget,budget,ngfix_i40_light_small,40,light,small,500000,800,8,60,only if 40/light/medium exceeds ReLACE budget

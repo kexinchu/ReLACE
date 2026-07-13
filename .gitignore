@@ -1,0 +1,39 @@
+# Build products
+**/build/
+**/CMakeFiles/
+**/CMakeCache.txt
+**/cmake_install.cmake
+**/Makefile
+
+# Python/cache
+**/__pycache__/
+*.py[cod]
+.venv/
+__old/
+
+# Local logs and launch metadata
+*.out
+nohup*
+*.pid
+*.log
+.DS_Store
+null
+Results/**/logs/
+Results/**/launcher_logs/
+
+# Large local data/model artifacts
+data/
+Models/model_path/
+*.index
+*.bin
+*.fbin
+*.ivecs
+*.fvecs
+*.bvecs
+
+# Keep curated paper/artifact outputs.
+!artifact/**
+!baselines/**
+!scripts/**
+scripts/**/__pycache__/
+Models/**/__pycache__/

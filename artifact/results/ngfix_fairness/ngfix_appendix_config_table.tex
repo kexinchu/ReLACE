@@ -1,0 +1,20 @@
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\caption{NGFix configurations used in the matched-operating-point comparison. The repair period is the rebuild interval. Repair budget controls both the number of repair queries and construction effort per repair round. All rows are selected from 5-hour full runs.}
+\label{tab:ngfix-configs}
+\begin{tabular}{llrrrrrrr}
+\toprule
+Dataset & Panel & Period & Throttle & Budget & Repair queries & efC & Threads & Measured budget / Recall \\
+ & & (min) & & & & & & (core-s/s) / @10 \\
+\midrule
+T2I-10M & Closest recall & 40 & light & medium & 1.0M & 1200 & 8  & 0.686 / 0.9191 \\
+T2I-10M & Lowest budget  & 40 & light & small  & 0.5M & 800  & 8  & 0.422 / 0.9167 \\
+LAION-10M & Closest recall & 5  & heavy & medium & 1.0M & 1200 & 32 & 14.144 / 0.9082 \\
+LAION-10M & Lowest budget  & 40 & light & small  & 0.5M & 800  & 8  & 1.092 / 0.9049 \\
+WebVid-8M & Closest recall & 5  & heavy & medium & 1.0M & 1200 & 32 & 12.825 / 0.9012 \\
+WebVid-8M & Lowest budget  & 40 & light & small  & 0.5M & 800  & 8  & 0.525 / 0.8998 \\
+\bottomrule
+\end{tabular}
+\end{table}

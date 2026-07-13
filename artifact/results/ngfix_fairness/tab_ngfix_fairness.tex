@@ -1,0 +1,27 @@
+\begin{table*}[t]
+\centering
+\caption{Matched operating points for ReLACE and NGFix.}
+\label{tab:ngfix-fairness}
+\begin{tabular}{llrrrrrr}
+\toprule
+Dataset & Method & Recall@10 & Goodput & Avg & P95 & P99 & P99.9 \\
+\midrule
+\multicolumn{8}{l}{\textbf{Panel A: Same recall@10}} \\
+T2I-10M & ReLACE & 0.9787 & 794.4 & 7.234 & 11.500 & 18.220 & 25.684 \\
+T2I-10M & NGFix & 0.9191 & 999.8 & 5.928 & 8.847 & 11.256 & 17.221 \\
+LAION-10M & ReLACE & 0.9289 & 175.6 & 19.175 & 38.521 & 62.479 & 100.876 \\
+LAION-10M & NGFix & 0.9117 & 471.3 & 15.821 & 32.248 & 42.015 & 55.033 \\
+WebVid-8M & ReLACE & 0.9253 & 463.5 & 8.809 & 14.983 & 22.993 & 37.505 \\
+WebVid-8M & NGFix & 0.9026 & 692.2 & 10.692 & 20.181 & 25.643 & 34.058 \\
+\midrule
+\multicolumn{8}{l}{\textbf{Panel B: Same maintenance budget}} \\
+Dataset & Method & Budget & Recall@10 & Avg & P95 & P99 & P99.9 \\
+T2I-10M & ReLACE & 0.138 & 0.9787 & 7.234 & 11.500 & 18.220 & 25.684 \\
+T2I-10M & NGFix & 0.422 & 0.9167 & 9.608 & 18.938 & 24.485 & 31.332 \\
+LAION-10M & ReLACE & 0.224 & 0.9289 & 19.175 & 38.521 & 62.479 & 100.876 \\
+LAION-10M & NGFix & 1.092 & 0.9049 & 21.707 & 40.945 & 52.166 & 67.440 \\
+WebVid-8M & ReLACE & 0.192 & 0.9253 & 8.809 & 14.983 & 22.993 & 37.505 \\
+WebVid-8M & NGFix & 0.525 & 0.8998 & 15.550 & 28.822 & 35.155 & 44.743 \\
+\bottomrule
+\end{tabular}
+\end{table*}

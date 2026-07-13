@@ -1,0 +1,16 @@
+\begin{table}[t]
+\centering
+\caption{NGFix configurations used in matched-operating-point comparisons.}
+\begin{tabular}{llllllrr}
+\toprule
+Dataset & Panel & Selected config & Rebuild & Throttle & Repair & Budget & Recall@10 \\
+\midrule
+T2I-10M & same_recall & T2I-10M_ngfix_i40_light_medium_full_s42 & 40 & light & medium & 0.686 & 0.9191 \\
+T2I-10M & same_budget & T2I-10M_ngfix_i40_light_small_s42 & 40 & light & small & 0.422 & 0.9167 \\
+LAION-10M & same_recall & LAION-10M_ngfix_i10_heavy_large_s42 & 10 & heavy & large & 15.873 & 0.9117 \\
+LAION-10M & same_budget & LAION-10M_ngfix_i40_light_small_s42 & 40 & light & small & 1.092 & 0.9049 \\
+WebVid-8M & same_recall & WebVid-8M_ngfix_i10_heavy_large_s42 & 10 & heavy & large & 10.576 & 0.9026 \\
+WebVid-8M & same_budget & WebVid-8M_ngfix_i40_light_small_s42 & 40 & light & small & 0.525 & 0.8998 \\
+\bottomrule
+\end{tabular}
+\end{table}

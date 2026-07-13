@@ -1,0 +1,52 @@
+diff --git a/README.md b/README.md
+old mode 100644
+new mode 100755
+index 783ab8f..4d951b6
+--- a/README.md
++++ b/README.md
+@@ -54,6 +54,8 @@ bash prepare_data.sh t2i-10M
+ mkdir -p build
+ cd build
+ cmake .. -DCMAKE_BUILD_TYPE=Release && make -j
++# debug
++cmake .. -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=address -fno-omit-frame-pointer -g" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address"
+ ```
+ 
+ 
+diff --git a/include/efanna2e/util.h b/include/efanna2e/util.h
+old mode 100644
+new mode 100755
+index 8591647..5c20dc7
+--- a/include/efanna2e/util.h
++++ b/include/efanna2e/util.h
+@@ -68,8 +68,8 @@ inline float *data_align(float *data_ori, unsigned point_num, unsigned &dim) {
+ #ifdef __APPLE__
+     delete[] data_ori;
+ #else
+-    // free(data_ori);
+-    delete[] data_ori;
++    free(data_ori);
++    // delete[] data_ori;
+ #endif
+     return data_new;
+ }
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+old mode 100644
+new mode 100755
+index 41c2b3d..95811c5
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -24,4 +24,10 @@ add_executable(test_only_build_bipartite test_only_build_bipartite.cpp)
+ target_link_libraries(test_only_build_bipartite ${GTEST_LIBRARIES} pthread ${PROJECT_NAME}  Boost::program_options)
+ 
+ add_executable(test_search_bipartite test_search_bipartite.cpp)
+-target_link_libraries(test_search_bipartite ${GTEST_LIBRARIES} pthread ${PROJECT_NAME}  Boost::program_options)
+\ No newline at end of file
++target_link_libraries(test_search_bipartite ${GTEST_LIBRARIES} pthread ${PROJECT_NAME}  Boost::program_options)
++
++add_executable(test_runtime_roargraph test_runtime_roargraph.cpp)
++target_link_libraries(test_runtime_roargraph ${GTEST_LIBRARIES} pthread ${PROJECT_NAME} Boost::program_options)
++
++add_executable(test_static_search test_static_search.cpp)
++target_link_libraries(test_static_search ${GTEST_LIBRARIES} pthread ${PROJECT_NAME} Boost::program_options)
+\ No newline at end of file

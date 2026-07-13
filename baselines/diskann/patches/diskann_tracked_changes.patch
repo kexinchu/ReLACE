@@ -1,0 +1,289 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+old mode 100644
+new mode 100755
+index 13e5cac..dd0c4e1
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -312,6 +312,7 @@ else()
+ endif()
+ 
+ add_subdirectory(src)
++target_link_libraries(${PROJECT_NAME} INTERFACE atomic)
+ add_subdirectory(tests)
+ add_subdirectory(tests/utils)
+ 
+diff --git a/include/index.h b/include/index.h
+old mode 100644
+new mode 100755
+index 4ba3d6d..3387073
+--- a/include/index.h
++++ b/include/index.h
+@@ -185,6 +185,13 @@ namespace diskann {
+     DISKANN_DLLEXPORT void reposition_point(unsigned old_location,
+                                             unsigned new_location);
+ 
++    // OOD Enhancement: RobustVamana-style post-build graph stitching
++    // Uses training queries to add cross-links between base nodes,
++    // improving search quality for out-of-distribution queries.
++    DISKANN_DLLEXPORT void ood_enhance(const T *train_queries,
++                                       size_t num_queries, size_t query_dim,
++                                       uint32_t R, uint32_t L);
++
+     // DISKANN_DLLEXPORT void save_index_as_one_file(bool flag);
+ 
+     DISKANN_DLLEXPORT void get_active_tags(tsl::robin_set<TagT> &active_tags);
+diff --git a/src/index.cpp b/src/index.cpp
+old mode 100644
+new mode 100755
+index bfb5a70..0d0758e
+--- a/src/index.cpp
++++ b/src/index.cpp
+@@ -2520,4 +2520,185 @@ namespace diskann {
+                                             const unsigned L, uint32_t *indices,
+                                             float *distances);
+ 
++  // =========================================================================
++  // OOD Enhancement: RobustVamana-style post-build graph stitching
++  // Reference: "OOD-DiskANN: Efficient and Scalable Graph ANNS for
++  //             Out-of-Distribution Queries" (arXiv:2211.12850)
++  //
++  // Phase 1: For each training query, search the graph to find its R closest
++  //          base nodes ("virtual neighbors").
++  // Phase 2: RobustStitch — for each query, interconnect its virtual neighbors
++  //          by adding cross-links between base nodes (within degree budget).
++  // =========================================================================
++  template<typename T, typename TagT>
++  void Index<T, TagT>::ood_enhance(const T *train_queries, size_t num_queries,
++                                    size_t query_dim, uint32_t R, uint32_t L) {
++    if (query_dim != _dim) {
++      throw ANNException("Query dimension mismatch", -1, __FUNCSIG__,
++                         __FILE__, __LINE__);
++    }
++    diskann::cout << "OOD Enhancement: " << num_queries << " training queries, "
++                  << "R=" << R << ", L=" << L << std::endl;
++
++    // Ensure scratch space is available
++    if (_query_scratch.size() == 0) {
++      uint32_t num_threads = omp_get_max_threads();
++      initialize_query_scratch(num_threads, L, L, R,
++                               std::max(R, (uint32_t)750), _dim);
++    }
++
++    // Phase 1: Search for each training query → collect virtual neighbors
++    // virtual_nbrs[q] = top-R base node IDs closest to query q
++    std::vector<std::vector<unsigned>> virtual_nbrs(num_queries);
++
++    diskann::cout << "Phase 1: Searching for " << num_queries
++                  << " training queries..." << std::endl;
++
++    diskann::Timer timer;
++#pragma omp parallel for schedule(dynamic, 256)
++    for (_s64 q = 0; q < (_s64) num_queries; q++) {
++      ScratchStoreManager<InMemQueryScratch<T>> manager(_query_scratch);
++      auto scratch = manager.scratch_space();
++
++      const T *query = train_queries + q * _aligned_dim;
++      std::vector<unsigned> init_ids = {_start};
++
++      iterate_to_fixed_point(query, L, init_ids, scratch,
++                             false /* ret_frozen */,
++                             true /* search_invocation */);
++
++      auto &best = scratch->best_l_nodes();
++      virtual_nbrs[q].reserve(R);
++      for (size_t i = 0; i < best.size() && virtual_nbrs[q].size() < R; i++) {
++        unsigned id = best[i].id;
++        // Only include base nodes (not frozen points)
++        if (id < _nd) {
++          virtual_nbrs[q].push_back(id);
++        }
++      }
++    }
++    diskann::cout << "Phase 1 done in " << timer.elapsed() / 1e6
++                  << "s." << std::endl;
++
++    // Phase 2: RobustStitch — add cross-links between base nodes
++    // For each query q, its virtual_nbrs should be interconnected.
++    // For each base node v in virtual_nbrs[q], add edges to other
++    // virtual neighbors of q (up to spare capacity).
++    diskann::cout << "Phase 2: RobustStitch — adding cross-links..."
++                  << std::endl;
++    timer.reset();
++
++    // Compute spare capacity for each base node
++    std::vector<int> spare(_nd + _num_frozen_pts, 0);
++    for (size_t i = 0; i < _nd; i++) {
++      spare[i] = (int) R - (int) _final_graph[i].size();
++      if (spare[i] < 0) spare[i] = 0;
++    }
++
++    // Count how many queries reference each base node (to distribute budget)
++    std::vector<uint32_t> query_ref_count(_nd + _num_frozen_pts, 0);
++    for (size_t q = 0; q < num_queries; q++) {
++      for (auto v : virtual_nbrs[q]) {
++        query_ref_count[v]++;
++      }
++    }
++
++    // Per-node effective spare = spare[v] / query_ref_count[v] + 1
++    // (distribute spare capacity across queries, as in Algorithm 4)
++    std::vector<uint32_t> effective_spare(_nd + _num_frozen_pts, 0);
++    for (size_t i = 0; i < _nd; i++) {
++      if (query_ref_count[i] > 0) {
++        effective_spare[i] = spare[i] / query_ref_count[i] + 1;
++      }
++    }
++
++    // Collect all edges to add: edges_to_add[v] = set of new neighbor IDs
++    std::vector<tsl::robin_set<unsigned>> edges_to_add(
++        _nd + _num_frozen_pts);
++
++    for (size_t q = 0; q < num_queries; q++) {
++      auto &vn = virtual_nbrs[q];
++      if (vn.size() < 2) continue;
++
++      // For each base node v in this query's virtual neighbors,
++      // add edges to other virtual neighbors (up to effective_spare budget)
++      for (size_t i = 0; i < vn.size(); i++) {
++        unsigned v = vn[i];
++        uint32_t budget = effective_spare[v];
++        if (budget == 0) continue;
++
++        uint32_t added = 0;
++        for (size_t j = 0; j < vn.size() && added < budget; j++) {
++          if (i == j) continue;
++          unsigned u = vn[j];
++          // Check if edge already exists
++          auto &graph_v = _final_graph[v];
++          if (std::find(graph_v.begin(), graph_v.end(), u) == graph_v.end() &&
++              edges_to_add[v].find(u) == edges_to_add[v].end()) {
++            edges_to_add[v].insert(u);
++            added++;
++          }
++        }
++      }
++    }
++
++    // Apply edges and prune if needed
++    size_t total_edges_added = 0;
++#pragma omp parallel for schedule(dynamic, 512) reduction(+:total_edges_added)
++    for (_s64 v = 0; v < (_s64) _nd; v++) {
++      if (edges_to_add[v].empty()) continue;
++
++      // Add new edges
++      for (auto u : edges_to_add[v]) {
++        _final_graph[v].push_back(u);
++        total_edges_added++;
++      }
++
++      // Prune if over capacity (use RobustPrune with α=1.2)
++      if (_final_graph[v].size() > (size_t) R) {
++        ScratchStoreManager<InMemQueryScratch<T>> manager(_query_scratch);
++        auto scratch = manager.scratch_space();
++
++        std::vector<Neighbor> pool;
++        pool.reserve(_final_graph[v].size());
++        for (auto nbr : _final_graph[v]) {
++          float dist = _distance->compare(
++              _data + _aligned_dim * (size_t) v,
++              _data + _aligned_dim * (size_t) nbr,
++              (unsigned) _aligned_dim);
++          pool.emplace_back(Neighbor(nbr, dist));
++        }
++        std::vector<unsigned> pruned;
++        float alpha = (_indexingAlpha > 0) ? _indexingAlpha : 1.2f;
++        prune_neighbors(v, pool, R, std::max(R, (uint32_t)750),
++                        alpha, pruned, scratch);
++        _final_graph[v] = pruned;
++      }
++    }
++
++    // Update _max_observed_degree
++    _max_observed_degree = 0;
++    for (size_t i = 0; i < _nd + _num_frozen_pts; i++) {
++      _max_observed_degree = std::max(_max_observed_degree,
++                                       (uint32_t) _final_graph[i].size());
++    }
++
++    diskann::cout << "Phase 2 done in " << timer.elapsed() / 1e6
++                  << "s. Added " << total_edges_added << " cross-link edges."
++                  << std::endl;
++    diskann::cout << "Max observed degree after enhancement: "
++                  << _max_observed_degree << std::endl;
++
++    // Mark data as compacted so save() works for non-dynamic indices
++    _data_compacted = true;
++  }
++
++  // Explicit template instantiations for ood_enhance
++  template DISKANN_DLLEXPORT void Index<float, uint32_t>::ood_enhance(
++      const float *, size_t, size_t, uint32_t, uint32_t);
++  template DISKANN_DLLEXPORT void Index<uint8_t, uint32_t>::ood_enhance(
++      const uint8_t *, size_t, size_t, uint32_t, uint32_t);
++  template DISKANN_DLLEXPORT void Index<int8_t, uint32_t>::ood_enhance(
++      const int8_t *, size_t, size_t, uint32_t, uint32_t);
++
+ }  // namespace diskann
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+old mode 100644
+new mode 100755
+index c34be56..c745643
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -9,6 +9,9 @@ target_link_libraries(build_memory_index ${PROJECT_NAME} ${DISKANN_TOOLS_TCMALLO
+ add_executable(search_memory_index search_memory_index.cpp)
+ target_link_libraries(search_memory_index ${PROJECT_NAME} ${DISKANN_ASYNC_LIB} ${DISKANN_TOOLS_TCMALLOC_LINK_OPTIONS} Boost::program_options)
+ 
++add_executable(ood_enhance_index ood_enhance_index.cpp)
++target_link_libraries(ood_enhance_index ${PROJECT_NAME} ${DISKANN_ASYNC_LIB} ${DISKANN_TOOLS_TCMALLOC_LINK_OPTIONS} Boost::program_options atomic)
++
+ add_executable(build_disk_index build_disk_index.cpp)
+ target_link_libraries(build_disk_index ${PROJECT_NAME} ${DISKANN_TOOLS_TCMALLOC_LINK_OPTIONS} ${DISKANN_ASYNC_LIB} Boost::program_options)
+ 
+@@ -24,3 +27,5 @@ target_link_libraries(test_streaming_scenario ${PROJECT_NAME} ${DISKANN_TOOLS_TC
+ add_executable(test_insert_deletes_consolidate test_insert_deletes_consolidate.cpp)
+ target_link_libraries(test_insert_deletes_consolidate ${PROJECT_NAME} ${DISKANN_TOOLS_TCMALLOC_LINK_OPTIONS} Boost::program_options)
+ 
++add_executable(runtime_update_diskann runtime_update_diskann.cpp)
++target_link_libraries(runtime_update_diskann ${PROJECT_NAME} ${DISKANN_TOOLS_TCMALLOC_LINK_OPTIONS} Boost::program_options atomic)
+diff --git a/tests/search_memory_index.cpp b/tests/search_memory_index.cpp
+old mode 100644
+new mode 100755
+index a4899ed..c9c8cdd
+--- a/tests/search_memory_index.cpp
++++ b/tests/search_memory_index.cpp
+@@ -43,6 +43,7 @@ int search_memory_index(diskann::Metric& metric, const std::string& index_path,
+   std::ofstream evaluation_ofs;
+   if (!evaluation_save_file.empty()) {
+     evaluation_ofs.open(evaluation_save_file, std::ios::out);
++    evaluation_ofs << "ef_search,avg_recall,avg_latency_ms,p50_latency_ms,p95_latency_ms,p99_latency_ms,qps" << std::endl;
+   }
+   // Check for ground truth
+   bool calc_recall_flag = false;
+@@ -173,6 +174,9 @@ int search_memory_index(diskann::Metric& metric, const std::string& index_path,
+     float mean_latency =
+         std::accumulate(latency_stats.begin(), latency_stats.end(), 0.0) /
+         static_cast<float>(query_num);
++    float p50_latency = latency_stats[(_u64)(0.50 * query_num)];
++    float p95_latency = latency_stats[(_u64)(0.95 * query_num)];
++    float p99_latency = latency_stats[(_u64)(0.99 * query_num)];
+ 
+     float avg_cmps =
+         (float) std::accumulate(cmp_stats.begin(), cmp_stats.end(), 0) /
+@@ -192,8 +196,14 @@ int search_memory_index(diskann::Metric& metric, const std::string& index_path,
+       best_recall = std::max(recall, best_recall);
+     }
+     if (evaluation_ofs.is_open()) {
+-      evaluation_ofs << L << "," << displayed_qps << "," << avg_cmps << ","
+-                     << mean_latency << "," << best_recall / 100;
++      // CSV: ef_search,avg_recall,avg_latency_ms,p50_latency_ms,p95_latency_ms,p99_latency_ms,qps
++      float recall_frac = (calc_recall_flag && !recalls.empty()) ? recalls.back() / 100.0f : 0.0f;
++      float mean_latency_ms = mean_latency / 1000.0f;
++      float p50_ms = p50_latency / 1000.0f;
++      float p95_ms = p95_latency / 1000.0f;
++      float p99_ms = p99_latency / 1000.0f;
++      evaluation_ofs << L << "," << recall_frac << "," << mean_latency_ms << ","
++                     << p50_ms << "," << p95_ms << "," << p99_ms << "," << displayed_qps;
+       evaluation_ofs << std::endl;
+     }
+     std::cout << std::endl;

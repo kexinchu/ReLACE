@@ -3,6 +3,8 @@ set(LGB_SRC ../ourslib/utils/lightgbm_predictor.cc)
 
 add_executable(test_ours   test_ours.cc ../ourslib/main.cc ${LGB_SRC} ${SSD_SRC})
 target_compile_definitions(test_ours PRIVATE TEST_OURS_RUN_SERVICE)
+add_executable(test_ours_ablation   test_ours_ablation.cc ../ourslib/main_ablation.cc ${LGB_SRC} ${SSD_SRC})
+target_compile_definitions(test_ours_ablation PRIVATE TEST_OURS_ABLATION_NO_MAIN)
 add_executable(test_runtime_insert   test_runtime_insert.cc ${SSD_SRC})
 add_executable(test_fix_node_cost   test_fix_node_cost.cc ${SSD_SRC})
 add_executable(test_filter_performance   test_filter_performance.cc ${SSD_SRC})
@@ -10,3 +12,4 @@ add_executable(test_runtime_update_end2end   test_runtime_update_end2end.cc ${SS
 add_executable(test_runtime_update_end2end_ngfix   test_runtime_update_end2end_ngfix.cc ${SSD_SRC})
 add_executable(test_build_ngfix_recall            test_build_ngfix_recall.cc ${SSD_SRC})
 add_executable(test_predict_recall   test_predict_recall.cc ${LGB_SRC} ${SSD_SRC})
+add_executable(test_static_search   test_static_search.cc ${SSD_SRC})

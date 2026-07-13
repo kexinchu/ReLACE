@@ -1,0 +1,7 @@
+dataset,method,config_id,seed,run_hours,mean_recall_at_10,avg_latency_ms,p95_latency_ms,p99_latency_ms,p999_latency_ms,goodput_qps,maintenance_budget_core_s_per_s,rebuild_interval,throttle_level,repair_batch_or_budget,notes,_file,_cfg
+T2I-10M,ReLACE,relace_default,42,5.0016,0.978694,7.234041,11.5,18.22,25.684,794.439244,0.138161,n/a,n/a,default,relance_runtime,T2I-10M_relace_default_s42.csv,relace_default
+T2I-10M,NGFix,T2I-10M_ngfix_i40_light_small_s42,42,5.0013,0.916725,9.607792,18.937712,24.484941,31.331554,728.076182,0.421538,40,light,small,ngfix_online_rebuild_v2,T2I-10M_ngfix_i40_light_small_s42.csv,ngfix_i40_light_small
+LAION-10M,ReLACE,LAION-10M_relace_default_full_s42,42,5.0004,0.928903,19.175453,38.521,62.479,100.876,175.581612,0.22395,n/a,n/a,default,relance_runtime,LAION-10M_relace_default_full_s42.csv,relace_default
+LAION-10M,NGFix,LAION-10M_ngfix_i40_light_small_s42,42,5.0009,0.904927,21.707431,40.945482,52.166004,67.43983,334.977922,1.092056,40,light,small,ngfix_online_rebuild_v2,LAION-10M_ngfix_i40_light_small_s42.csv,ngfix_i40_light_small
+WebVid-8M,ReLACE,WebVid-8M_relace_default_full_s42,42,5.0018,0.925295,8.809163,14.983,22.993,37.505,463.488889,0.191777,n/a,n/a,default,relance_runtime,WebVid-8M_relace_default_full_s42.csv,relace_default
+WebVid-8M,NGFix,WebVid-8M_ngfix_i40_light_small_s42,42,5.0011,0.899819,15.549752,28.822446,35.154587,44.743461,461.595032,0.524638,40,light,small,ngfix_online_rebuild_v2,WebVid-8M_ngfix_i40_light_small_s42.csv,ngfix_i40_light_small
