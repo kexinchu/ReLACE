@@ -13,6 +13,8 @@
 #include <mutex>
 #include <queue>
 #include <ctime>
+#include <numeric>
+#include <algorithm>
 
 using namespace ngfixlib;
 
@@ -25,6 +27,12 @@ std::atomic<size_t> failed_inserts{0};
 std::atomic<size_t> total_deletes{0};
 std::atomic<size_t> successful_deletes{0};
 std::atomic<size_t> failed_deletes{0};
+
+// Query schedule: shuffled permutation + per-minute frontier
+std::vector<size_t> g_shuffled_queries;
+std::chrono::steady_clock::time_point g_test_start_time;
+size_t g_queries_minute1 = 60000;
+size_t g_new_per_minute  = 33222;
 
 // Statistics for new node impact analysis
 std::atomic<size_t> total_new_nodes_in_results{0};  // Count of new nodes (ID >= initial_n) in search results
@@ -77,29 +85,61 @@ float CalculateRecall(const std::vector<std::pair<float, id_t>>& results, int* g
     return (float)acc / k;
 }
 
-// Test thread: configurable QPS (default search 400, insert 100) - NGFix baseline (no graph fixing)
+// Test thread: search QPS=1000, insert QPS=126, delete QPS=14 - NGFix baseline (no graph fixing)
 void TestThread(HNSW_NGFix<float>* index,
                 float* train_queries,
                 int* train_gt,
+                size_t gt_dim,
                 float* additional_vectors,
                 size_t num_train_queries,
                 size_t num_additional_vectors,
                 size_t vecdim,
                 size_t k,
-                size_t ef_search,
-                size_t search_qps,
-                size_t insert_qps) {
-    
-    std::mt19937 rng(std::chrono::steady_clock::now().time_since_epoch().count());
-    std::uniform_int_distribution<size_t> query_dist(0, num_train_queries - 1);
-    std::uniform_int_distribution<size_t> vector_dist(0, num_additional_vectors - 1);
-    
-    // Rate control from user config
-    // FIXED: Insert and delete QPS are distributed across 8 threads
-    // Delete QPS is automatically calculated as insert_qps / 9 to maintain 9:1 ratio
-    const double search_interval_ms = 1000.0 / std::max<size_t>(1, search_qps);
-    const double insert_interval_ms = 1000.0 / std::max<size_t>(1, (insert_qps * 0.9) / 8.0);  // Distributed across 8 threads
-    const double delete_interval_ms = 1000.0 / std::max<size_t>(1, (insert_qps * 0.1) / 8.0);  // Distributed across 8 threads, 9:1 ratio
+                size_t ef_search) {
+
+    size_t rng_seed = std::chrono::steady_clock::now().time_since_epoch().count()
+                      ^ std::hash<std::thread::id>{}(std::this_thread::get_id());
+    std::mt19937 rng(rng_seed);
+    std::uniform_int_distribution<size_t> vector_dist(0, num_additional_vectors > 0 ? num_additional_vectors - 1 : 0);
+
+    // Schedule-based query selection (same as main.cc)
+    auto getNextQueryIdx = [&]() -> size_t {
+        const size_t N = g_shuffled_queries.size();
+        if (N == 0) return 0;
+
+        double elapsed_s = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - g_test_start_time).count();
+        size_t minute_idx = static_cast<size_t>(elapsed_s / 60.0);
+
+        if (minute_idx == 0 || g_queries_minute1 >= N) {
+            size_t hi = std::min(g_queries_minute1, N);
+            std::uniform_int_distribution<size_t> d(0, hi - 1);
+            return g_shuffled_queries[d(rng)];
+        }
+
+        size_t frontier_prev = std::min(N,
+            g_queries_minute1 + (minute_idx - 1) * g_new_per_minute);
+        size_t frontier_curr = std::min(N,
+            g_queries_minute1 + minute_idx * g_new_per_minute);
+
+        size_t n_new = frontier_curr - frontier_prev;
+
+        std::uniform_int_distribution<size_t> coin(0, 59999);
+        if (n_new > 0 && coin(rng) < n_new) {
+            std::uniform_int_distribution<size_t> d(frontier_prev, frontier_curr - 1);
+            return g_shuffled_queries[d(rng)];
+        } else {
+            size_t hi = (frontier_prev > 0) ? frontier_prev : frontier_curr;
+            std::uniform_int_distribution<size_t> d(0, hi - 1);
+            return g_shuffled_queries[d(rng)];
+        }
+    };
+
+    // Rate control: 125 QPS per thread (8 threads = 1000 QPS total)
+    // Insert: 126/8 = 15.75 per thread, Delete: 14/8 = 1.75 per thread
+    const double search_interval_ms = 1000.0 / 125.0;
+    const double insert_interval_ms = 1000.0 / (126.0 / 8.0);
+    const double delete_interval_ms = 1000.0 / (14.0 / 8.0);
     
     auto last_search_time = std::chrono::steady_clock::now();
     auto last_insert_time = std::chrono::steady_clock::now();
@@ -118,9 +158,9 @@ void TestThread(HNSW_NGFix<float>* index,
         
         if(search_elapsed >= search_interval_ms) {
             // Perform search
-            size_t q_idx = query_dist(rng);
+            size_t q_idx = getNextQueryIdx();
             float* query_data = train_queries + q_idx * vecdim;
-            int* gt = train_gt + q_idx * k;
+            int* gt = train_gt + q_idx * gt_dim;
             
             try {
                 auto search_start = std::chrono::high_resolution_clock::now();
@@ -451,12 +491,8 @@ int main(int argc, char* argv[]) {
             paths["K"] = argv[++i];
         if(arg == "--duration_minutes" && i + 1 < argc)
             paths["duration_minutes"] = argv[++i];
-        if(arg == "--search_qps" && i + 1 < argc)
-            paths["search_qps"] = argv[++i];
-        if(arg == "--insert_qps" && i + 1 < argc)
-            paths["insert_qps"] = argv[++i];
     }
-    
+
     // Default values
     std::string base_index_path = paths["base_index_path"];
     std::string train_query_path = paths["train_query_path"];
@@ -467,9 +503,7 @@ int main(int argc, char* argv[]) {
     size_t k = paths.count("K") ? std::stoi(paths["K"]) : 100;
     size_t duration_minutes = paths.count("duration_minutes") ? std::stoi(paths["duration_minutes"]) : 60;
     size_t ef_search = 1000;  // Fixed efSearch=1000
-    size_t search_qps = paths.count("search_qps") ? std::stoul(paths["search_qps"]) : 1000;
-    size_t insert_qps = paths.count("insert_qps") ? std::stoul(paths["insert_qps"]) : 140;
-    
+
     std::cout << "=== Runtime Update End-to-End Test (NGFix Baseline) ===" << std::endl;
     std::cout << "Base index: " << base_index_path << std::endl;
     std::cout << "Train queries: " << train_query_path << std::endl;
@@ -478,8 +512,9 @@ int main(int argc, char* argv[]) {
     std::cout << "K: " << k << std::endl;
     std::cout << "ef_search: " << ef_search << std::endl;
     std::cout << "Duration: " << duration_minutes << " minutes (" << (duration_minutes / 60.0) << " hours)" << std::endl;
-    std::cout << "Search QPS: " << search_qps << std::endl;
-    std::cout << "Insert QPS: " << insert_qps << std::endl;
+    std::cout << "Search QPS: 1000 (8 threads x 125)" << std::endl;
+    std::cout << "Insert QPS: 126" << std::endl;
+    std::cout << "Delete QPS: 14" << std::endl;
     std::cout << "Note: No graph fixing capability" << std::endl;
     std::cout << std::endl;
     
@@ -597,8 +632,8 @@ int main(int argc, char* argv[]) {
     std::cout << "Current index size: " << current_n << std::endl;
     std::cout << "Max elements: " << max_elements << std::endl;
     
-    // Always resize to allow inserts (based on configured insert_qps)
-    size_t inserts_needed = duration_minutes * 60 * insert_qps;  // Total inserts in test duration
+    // Always resize to allow inserts (126 QPS insert)
+    size_t inserts_needed = (duration_minutes + 1) * 60 * 126;  // Total inserts in test duration
     size_t new_max = max_elements + std::max(inserts_needed, max_elements / 5);  // At least 20% more
     
     if(new_max > max_elements) {
@@ -622,21 +657,56 @@ int main(int argc, char* argv[]) {
         out.close();
     }
     
+    // Warm-up phase: perform dummy queries to warm up CPU cache
+    std::cout << "\n=== Warm-up Phase (1 minute) ===" << std::endl;
+    auto warmup_start = std::chrono::steady_clock::now();
+    const size_t warmup_queries = 1000;
+    std::cout << "Performing " << warmup_queries << " dummy queries for warm-up..." << std::endl;
+    for(size_t i = 0; i < warmup_queries; ++i) {
+        size_t query_idx = i % train_number;
+        size_t ndc = 0;
+        auto results = index->searchKnn(train_query + query_idx * vecdim, k, ef_search, ndc);
+        (void)results;
+    }
+    auto warmup_elapsed = std::chrono::steady_clock::now() - warmup_start;
+    auto warmup_remaining = std::chrono::minutes(1) - warmup_elapsed;
+    if(warmup_remaining.count() > 0) {
+        std::cout << "Waiting " << std::chrono::duration_cast<std::chrono::seconds>(warmup_remaining).count()
+                  << " seconds to complete 1-minute warm-up..." << std::endl;
+        std::this_thread::sleep_for(warmup_remaining);
+    }
+    std::cout << "Warm-up phase complete. Starting actual test..." << std::endl;
+    std::cout << std::endl;
+
+    // Build shuffled query order for schedule-based selection
+    std::cout << "=== Building shuffled query schedule ===" << std::endl;
+    g_shuffled_queries.resize(train_number);
+    std::iota(g_shuffled_queries.begin(), g_shuffled_queries.end(), 0);
+    { std::mt19937 srng(42); std::shuffle(g_shuffled_queries.begin(), g_shuffled_queries.end(), srng); }
+    g_queries_minute1 = std::min((size_t)60000, train_number);
+    {
+        size_t remaining     = train_number > g_queries_minute1 ? train_number - g_queries_minute1 : 0;
+        size_t remaining_min = duration_minutes > 1 ? duration_minutes - 1 : 1;
+        g_new_per_minute     = (remaining + remaining_min - 1) / remaining_min;
+    }
+    g_test_start_time = std::chrono::steady_clock::now();
+    std::cout << "  Minute 1 : " << g_queries_minute1 << " fresh queries" << std::endl;
+    std::cout << "  Minute 2+: " << g_new_per_minute << " new + "
+              << (60000 - std::min((size_t)60000, g_new_per_minute)) << " historical per minute" << std::endl;
+    std::cout << std::endl;
+
     // Start threads (NO connectivity enhancement thread for NGFix baseline)
-    // FIXED: Create 8 test threads, each with 125 QPS (total 1000 QPS)
     const size_t num_test_threads = 8;  // 8 threads * 125 QPS = 1000 QPS total
-    const size_t qps_per_thread = 125;  // Each thread handles 125 QPS
     std::vector<std::thread> test_threads;
     for(size_t i = 0; i < num_test_threads; ++i) {
-        test_threads.emplace_back(TestThread, index, train_query, train_gt, additional_vectors,
-                           train_number, additional_number, vecdim, k, ef_search,
-                                 qps_per_thread, insert_qps);
+        test_threads.emplace_back(TestThread, index, train_query, train_gt, train_gt_dim, additional_vectors,
+                           train_number, additional_number, vecdim, k, ef_search);
     }
-    
+
     std::thread stats_thread(StatisticsThread, index, vecdim, k, ef_search, result_file);
-    
+
     std::cout << "=== Started test threads (NGFix baseline, no graph fixing) ===" << std::endl;
-    std::cout << "Test will run for " << duration_minutes << " minutes" << std::endl;
+    std::cout << "Test will run for " << duration_minutes << " minutes (after 1-minute warm-up)" << std::endl;
     std::cout << std::endl;
     
     // Wait for duration

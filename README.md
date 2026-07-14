@@ -425,7 +425,6 @@
         - adaptive 方法 
             - repair： 优先保证recall
             - cleanup： 优化latency
-        - RL 方法
 
         - x轴是时间，y轴是recall / latency
 
@@ -443,8 +442,6 @@
     
     
     - batch size改变的场景 
-    - quake 图4
-    - S: search, U: update, M: maintenance, T: overall total
 
 
 
@@ -570,7 +567,19 @@ cd /path/to/OOD-ANNS/Ours/build/test
   --result_dir /path/to/OOD-ANNS/Results/LAION-10M \
   --K 100 \
   --duration_minutes 300 \
-  --hardness_model_path /path/to/OOD-ANNS/Models/model_path/t2i-10M-v4/model_gbdt_2000.txt
+  --hardness_model_path /path/to/OOD-ANNS/Models/model_path/laion-10M/model_gbdt_2000.txt
+
+
+./test_ours --base_index_path /path/to/OOD-ANNS/data/WebVid8M/webvid8M_HNSW_NGFix.index \
+  --train_query_path /path/to/OOD-ANNS/data/WebVid8M/query.test.2M.fbin \
+  --train_gt_path /path/to/OOD-ANNS/data/WebVid8M/test.gt.2M.bin \
+  --additional_vector_path /path/to/OOD-ANNS/data/WebVid8M/base.additional.2.7M.fbin \
+  --metric ip_float \
+  --result_dir /path/to/OOD-ANNS/Results/WebVid-8M \
+  --K 100 \
+  --duration_minutes 300 \
+  --hardness_model_path /path/to/OOD-ANNS/Models/model_path/webvid-8M/model_gbdt_2000.txt
+
 
 ### 测试roargraph
 - RoarGraph 是静态索引，不支持数据更新；（不参与比较）
@@ -609,14 +618,3 @@ python3 /path/to/RoarGraph/faiss_runtime_test/runtime_test.py \
   --result_file runtime_faiss_300min.csv
 
 
-
-
-./test/test_build_ngfix_recall \
-    --base_data_path /path/to/OOD-ANNS/data/LAION10M/base.10M.fbin \
-    --train_query_path /path/to/OOD-ANNS/data/LAION10M/query.train.2M.fbin \
-    --train_gt_path /path/to/OOD-ANNS/data/LAION10M/train.gt.2M.bin \
-    --test_query_path /path/to/OOD-ANNS/data/LAION10M/query.10k.fbin \
-    --test_gt_path /path/to/OOD-ANNS/data/LAION10M/gt.10k.ibin \
-    --output_index_path /path/to/OOD-ANNS/data/LAION10M/partial_build.index \
-    --metric ip_float \
-    --M 16 --MEX 48 --efC 500 --K 100 --ef_search 1000
