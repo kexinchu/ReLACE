@@ -2,15 +2,18 @@
 # Grid search over (k, t, m, n) using test_ours (relance/main.cc).
 # Runs 17 configurations, 4 at a time, waits for each batch before starting the next.
 
-BINARY="/path/to/OOD-ANNS/relance/build/test/test_ours"
-RESULT_DIR="/path/to/OOD-ANNS/Results/Text2Image-10M"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+
+BINARY="${REPO_ROOT}/relance/build/test/test_ours"
+RESULT_DIR="${REPO_ROOT}/Results/Text2Image-10M"
 LOG_DIR="${RESULT_DIR}/params_logs"
 mkdir -p "${RESULT_DIR}" "${LOG_DIR}"
 
-BASE_INDEX="/path/to/OOD-ANNS/data/Text2Image10M/partial_rebuild.index"
-TRAIN_QUERY="/path/to/OOD-ANNS/data/comparison_10M/query.test.8M.fbin"
-TRAIN_GT="/path/to/OOD-ANNS/data/comparison_10M/test.gt.8M.bin"
-ADDITIONAL="/path/to/OOD-ANNS/data/Text2Image10M/base.additional.10M.fbin"
+BASE_INDEX="${REPO_ROOT}/data/Text2Image10M/partial_rebuild.index"
+TRAIN_QUERY="${REPO_ROOT}/data/comparison_10M/query.test.8M.fbin"
+TRAIN_GT="${REPO_ROOT}/data/comparison_10M/test.gt.8M.bin"
+ADDITIONAL="${REPO_ROOT}/data/Text2Image10M/base.additional.10M.fbin"
 METRIC="ip_float"
 K=100
 DURATION=300

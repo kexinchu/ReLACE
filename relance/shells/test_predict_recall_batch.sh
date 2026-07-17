@@ -9,10 +9,11 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+REPO_ROOT="$(cd "${PROJECT_DIR}/.." && pwd)"
 BUILD_DIR="${PROJECT_DIR}/build"
 
 # ── Paths ──────────────────────────────────────────────────────────────────────
-DATA_DIR="/path/to/OOD-ANNS/data/Text2Image10M"
+DATA_DIR="${REPO_ROOT}/data/Text2Image10M"
 BASE_INDEX="${DATA_DIR}/partial_rebuild.index"
 MIDDLE_DIR="${DATA_DIR}/middle_index"
 
@@ -20,9 +21,9 @@ MIDDLE_DIR="${DATA_DIR}/middle_index"
 QUERY_PATH="${DATA_DIR}/query.train.10M.fbin"
 GT_PATH="${DATA_DIR}/train.gt.bin"
 
-MODEL_PATH="/path/to/OOD-ANNS/Models/model_path/t2i-10M-v4/model_gbdt_2000.txt"
-BIN_PATH="/path/to/OOD-ANNS/data/Text2Image10M/hardness_features_2000q.bin"
-EXPORT_SCRIPT="/path/to/OOD-ANNS/Models/scripts/export_test_query_list.py"
+MODEL_PATH="${REPO_ROOT}/Models/model_path/t2i-10M-v4/model_gbdt_2000.txt"
+BIN_PATH="${REPO_ROOT}/data/Text2Image10M/hardness_features_2000q.bin"
+EXPORT_SCRIPT="${REPO_ROOT}/Models/scripts/export_test_query_list.py"
 
 # ── Parameters ─────────────────────────────────────────────────────────────────
 K=100

@@ -38,6 +38,6 @@ taskset -c 1 test/search_hnsw_ngfix \
 # taskset -c 1 test/search_hnsw_ngfix \
 # --test_query_path /SSD/DEEP10M/query.fbin \
 # --test_gt_path /SSD/DEEP10M/gt.query.8M.top100.bin \
-# --metric ip_float --K 100 --result_path /path/to/user/NGFix/result/test_t2i.csv \
+# --metric ip_float --K 100 --result_path /path/to/NGFix/result/test_t2i.csv \
 # --index_path /SSD/models/NGFix/deep10M_HNSWBottom_M${M}_efC${efC}_MEX${MEX}_Delete2M.index \
 

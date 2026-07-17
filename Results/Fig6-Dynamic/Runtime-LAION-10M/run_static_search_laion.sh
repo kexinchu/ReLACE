@@ -7,8 +7,9 @@ set -e
 # Single-threaded, 10k queries, K=100
 # ============================================================================
 
-BASE_DIR="/path/to/OOD-ANNS"
-DISKANN_DIR="/path/to/DiskANN"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BASE_DIR="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
+DISKANN_DIR="${DISKANN_DIR:-/path/to/DiskANN}"
 RESULT_DIR="${BASE_DIR}/Results/Runtime-LAION-10M"
 
 # Dataset paths
