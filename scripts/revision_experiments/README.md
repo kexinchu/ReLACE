@@ -1,5 +1,11 @@
 # Revision experiments
 
+These are historical experiment protocols. Consult `docs/PAPER_MAP.md` before
+associating their outputs with the current paper. In particular, the component
+runner uses 950 searches/s, 50 inserts/s and no deletes; this differs from the
+latest default workload. CPU affinity settings assume the original large server
+and must be adjusted explicitly for other hosts.
+
 This directory is the reproducible entry point for the three requested revision
 experiments. Raw runs belong under `Results/Revision-Experiments/raw/`; normalized
 CSVs and figures belong under `processed/` and `figures/`. Smoke runs are kept in
@@ -87,8 +93,8 @@ run:
 python3 scripts/revision_experiments/plot_exp2_pareto_embedded.py
 ```
 
-The embedded numbers come from `artifact/results/ngfix_fairness/` (the same
-source as manuscript Table 5), not from the later revision formal exp2 matrix.
+The embedded numbers come from `artifact/results/ngfix_fairness/` (the historical
+source formerly referred to as Table 5), not from the later revision formal exp2 matrix.
 The script writes three independent dataset PDFs at size `(6.4*0.6, 4.8*0.6)`
 with 12 pt fonts, plus a separate one-row three-column legend PDF.  Marker
 color encodes foreground P99 latency; starred points are the Table 5 aliases.
@@ -112,14 +118,8 @@ python3 scripts/revision_experiments/finalize.py \
   --experiment exp1 --experiment exp2 --experiment exp3
 ```
 
-The unattended continuation used for the full protocol waits for an existing
-Experiment 1 runner, archives a pre-instrumentation matrix, builds the measured
-binaries, reruns the canonical instrumented matrix, executes smoke gates, then
-runs Experiments 2 and 3 and finalizes all artifacts:
-
-```bash
-setsid -f bash scripts/revision_experiments/run_remaining_formal.sh EXP1_RUNNER_PID
-```
+Use the individual runners above and below for new runs. Historical unattended
+recovery wrappers are not part of the public entry points.
 
 ## Experiment 2
 
