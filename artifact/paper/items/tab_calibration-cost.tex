@@ -1,0 +1,21 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table}[t]
+\centering
+\caption{Full-run $R_{\mathrm{ref}}$ with smaller training sets. Setting is training queries $\times$ $\mathit{efSearch}$ values per query. Preparation time is wall-clock hours per dataset, distinct from model fitting time. }
+\label{tab:calibration-cost}
+
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Setting & Prep. & T2I-10M & LAION-10M & WebVid-8M \\
+\midrule
+200K $\times$ 20 & 1.1\,h & 0.9787 & 0.9471 & 0.9704 \\
+50K $\times$ 20 & 0.28\,h & 0.9774 & 0.9464 & 0.9641 \\
+20K $\times$ 20 & 0.11\,h & 0.9758 & 0.9452 & 0.9550 \\
+5K $\times$ 20 & 0.03\,h & 0.9710 & 0.9418 & 0.9422 \\
+200K $\times$ 5 & 0.28\,h & 0.9779 & 0.9466 & 0.9672 \\
+200K $\times$ 2 & 0.11\,h & 0.9755 & 0.9448 & 0.9588 \\
+Model-free & 0 & 0.9748 & 0.9310 & 0.9486 \\
+\bottomrule
+\end{tabular}
+\end{table}

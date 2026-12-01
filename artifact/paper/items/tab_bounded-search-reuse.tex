@@ -1,0 +1,31 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table}[t]
+\centering
+\footnotesize
+\caption{Acquisition when each search stops once its beam stops improving. Budgets are serving $\rightarrow$ repair $\mathit{efSearch}$. $\Delta$Average and $\Delta$P99 are added acquisition time in ms; $\Delta$NDC is added distance computations.}
+\label{tab:bounded-search-reuse}
+\setlength{\tabcolsep}{8pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Method & $\Delta$Average & $\Delta$P99 & $\Delta$NDC & Recall@100 \\
+\midrule
+\multicolumn{5}{@{}l}{Hard queries, $100\!\rightarrow\!1500$} \\
+Fresh & 8.74 & 16.33 & 19{,}613 & 0.8632 \\
+Seeded & 8.69 & 16.27 & 19{,}305 & 0.8632 \\
+Full state & 8.35 & 15.76 & 17{,}452 & 0.8632 \\
+Saved only & $<0.001$ & $<0.001$ & 0 & 0.0445 \\
+\midrule
+\multicolumn{5}{@{}l}{Hard queries, $1000\!\rightarrow\!2000$} \\
+Fresh & 9.57 & 19.58 & 24{,}369 & 0.9039 \\
+Seeded & 8.61 & 19.47 & 21{,}862 & 0.9040 \\
+Full state & 6.56 & 16.37 & 9{,}828 & 0.9039 \\
+Saved only & $<0.001$ & $<0.001$ & 0 & 0.7865 \\
+\midrule
+\multicolumn{5}{@{}l}{Easy queries, $100\!\rightarrow\!1500$} \\
+Fresh & 6.95 & 11.45 & 15{,}571 & 0.9963 \\
+Seeded & 6.89 & 11.08 & 15{,}318 & 0.9963 \\
+Full state & 6.65 & 10.42 & 13{,}710 & 0.9963 \\
+Saved only & $<0.001$ & $<0.001$ & 0 & 0.8854 \\
+\bottomrule
+\end{tabular}
+\end{table}

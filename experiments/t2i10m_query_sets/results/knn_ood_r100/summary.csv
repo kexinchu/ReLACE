@@ -1,0 +1,3 @@
+method,k,ef,latency_us_mean,latency_us_p50,latency_us_p90,latency_us_p99,ndc_mean,overlap_with_exact_prefix
+ood_diskann_L128_R100,100,128,662.691,595.587,930.951,1203.14,2845.56,16.473
+robustvamana_L500_R100,100,500,2220.79,2109.09,2913.79,4332.43,8875.18,64.815

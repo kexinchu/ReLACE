@@ -1,0 +1,31 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{1.5pt}
+\caption{Cumulative stage overhead and trace-queue behavior. Latency is in ms; total and maintenance CPU are in core-s/s; RSS is the resident set size in GB. Search QPS counts completed searches/s; queue sizes count trace records.}
+\label{tab:appendix-runtime-overhead}
+\resizebox{\columnwidth}{!}{
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+Stage & Average & P95 & P99 & Search QPS & Total CPU & Maint. CPU & RSS \\
+\midrule
+Maintenance disabled & 18.895 & 23.582 & 25.194 & 949.999 & 19.710 & 0     & 65.602 \\
+$+$ Trace capture & 18.764 & 23.632 & 25.363 & 949.998 & 19.592 & 0     & 65.591 \\
+$+$ Scoring       & 19.076 & 23.871 & 25.537 & 949.999 & 19.986 & 0.029 & 65.601 \\
+Full maintenance & 19.514 & 24.431 & 26.501 & 949.998 & 20.380 & 0.469 & 65.819 \\
+\bottomrule
+\end{tabular}}
+
+\medskip
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Stage & Queue P50 & Queue P95 & Queue max & Skipped traces \\
+\midrule
+Maintenance disabled & 0  & 0  & 0  & 0 \\
+$+$ Trace capture & 25 & 49 & 69 & 0 \\
+$+$ Scoring       & 23 & 49 & 69 & 0 \\
+Full maintenance & 23 & 49 & 68 & 0 \\
+\bottomrule
+\end{tabular}
+\end{table}

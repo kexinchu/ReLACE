@@ -1,0 +1,4 @@
+set,phase,search_n,wall_mean_ms,wall_p50_ms,wall_p95_ms,wall_p99_ms,cpu_mean_ms,cpu_p50_ms,cpu_p99_ms,ndc_mean,repair_wall_ms,repair_cpu_ms,repair_n,rfix_expansions
+hard,off,1000,3.467,3.375,4.381,5.201,3.468,3.375,5.466,12175.955,0.000,0.000,0,0
+hard,during,1318,7.573,4.039,20.551,21.313,3.794,3.779,5.954,12189.162,9992.252,4990.895,1000,543
+hard,after,1000,3.602,3.484,4.585,5.465,3.517,3.485,5.202,12162.959,0.000,0.000,1000,543

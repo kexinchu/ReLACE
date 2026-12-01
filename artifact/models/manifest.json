@@ -1,0 +1,38 @@
+[
+  {
+    "dataset": "t2i-10M-v4",
+    "path": "Models/model_path/t2i-10M-v4/model_gbdt_2000.txt",
+    "bytes": 459005892,
+    "sha256": "35acfbb742213587fa0ece732dc9d187f1a03f02164662a652990bbd728322ee",
+    "archive_bytes": 163293768,
+    "archive_sha256": "876f383e73fddf700a062281c5299635f06fc2dd5bb1d00bcb8a152830a5b5ef",
+    "archive_parts": [
+      "artifact/models/t2i-10M-v4.txt.xz.part00",
+      "artifact/models/t2i-10M-v4.txt.xz.part01",
+      "artifact/models/t2i-10M-v4.txt.xz.part02",
+      "artifact/models/t2i-10M-v4.txt.xz.part03"
+    ]
+  },
+  {
+    "dataset": "laion-10M",
+    "path": "Models/model_path/laion-10M/model_gbdt_2000.txt",
+    "bytes": 38974165,
+    "sha256": "731ff2d25386dd5c23647ca9b3ef6947343897f172648750f3bb2990230bf35e",
+    "archive_bytes": 11889312,
+    "archive_sha256": "e29bc924b1ecf24db4812f5adaaf558ca65b7547b06998a62a4ae58464b6dda8",
+    "archive_parts": [
+      "artifact/models/laion-10M.txt.xz"
+    ]
+  },
+  {
+    "dataset": "webvid-8M",
+    "path": "Models/model_path/webvid-8M/model_gbdt_2000.txt",
+    "bytes": 38806093,
+    "sha256": "58939a0383b4c35530fe52f59c5aadd2f0b89ab3f6057a7741975e6ec4e2967f",
+    "archive_bytes": 11881480,
+    "archive_sha256": "af5755c1ef08229e65cb04f18463cf939fb10766371559d6925a429baa933485",
+    "archive_parts": [
+      "artifact/models/webvid-8M.txt.xz"
+    ]
+  }
+]

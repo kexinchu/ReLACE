@@ -1,0 +1,17 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table}[t]
+    \centering
+    \small
+    \caption{Cross-modal datasets used in evaluation.}
+    \label{tab:cross_modal_datasets}
+    \setlength{\tabcolsep}{2pt}
+    \begin{tabular}{lcccccc}
+    \toprule
+    \textbf{Dataset} & Vectors & Queries & Dimension & \textbf{Distance} & \textbf{Query} & \textbf{Base} \\
+    \midrule
+    T2I-10M     & 10M   & 10M   & 200 & Inner product & Text & Image \\
+    LAION-10M   & 10M   & 10M   & 512 & Cosine       & Text & Image \\
+    WebVid-8M   &  8M   & 2.5M  & 512 & Cosine       & Text & Video \\
+    \bottomrule
+    \end{tabular}
+\end{table}

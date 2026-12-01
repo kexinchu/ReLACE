@@ -1,0 +1,6 @@
+method,source,k,list_size,exact,native_us_mean,native_us_p50,native_us_p90,resume_us_mean,resume_us_p50,resume_us_p90,ratio_resume_over_native,native_ndc_mean,resume_ndc_mean,ndc_ratio,matched,seed_overlap_mean,final_overlap_mean,final_ef_mean,final_ef_p90
+ngfix_aknn,"NGFix Sec 5.1 greedy AKNN, L=1500, Nq=100",100,1500,0,5418.92,5298.38,7016.94,4154.16,4200.27,6685.72,0.766602,19611.5,13115.1,0.668744,1000,10.732,100,599.66,940
+robustvamana_L500,"RobustVamana as set in RoarGraph, L=500, R=64",64,500,0,2267.82,2175.39,2999.52,1637.4,1533.05,2594.32,0.722016,8875.18,5684.38,0.64048,991,15.302,63.744,239.67,310
+ood_diskann_L128,"OOD-DiskANN RobustVamana, L=128, R=64",64,128,0,678.707,620.017,962.049,261.628,150.186,697.259,0.38548,2845.56,918.862,0.322911,676,50.024,59.761,117.292,128
+exact_top100,"NGFix brute-force Nq=100 and RoarGraph l_b=100",100,0,1,738427,737479,745764,18967.4,9677.86,54656.3,0.0256862,1.2e+07,41520.4,0.00346003,851,4.446,99.23,2763.66,8000
+exact_top500,"NGFix brute-force MaxS=500",500,0,1,738427,737479,745764,64642.5,66104.3,83044.9,0.0875409,1.2e+07,84647.4,0.00705395,85,27.151,398.944,7575.4,8000

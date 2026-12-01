@@ -1,0 +1,24 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table}[t]
+\centering
+\caption{Repair-area capacity $B_r$ and additional removal of repair edges.}
+\label{tab:appendix-br-sweep}
+\scriptsize
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{@{}llrr@{}}
+\toprule
+Dataset & Setting & $R_{\mathrm{ref}}$ & P99 \\
+\midrule
+\multirow{9}{*}{LAION-10M}
+ & $B_r=48$ (default) & 0.9471 & 25.72 \\
+ & $B_r=40$ & 0.9425 & 22.22 \\
+ & $B_r=32$ & 0.9379 & 20.70 \\
+ & $B_r=24$ & 0.9333 & 19.19 \\
+ & $B_r=16$ & 0.9287 & 17.68 \\
+ & Remove an additional 20\% of repair edges & 0.9416 & 21.91 \\
+ & Remove an additional 40\% of repair edges & 0.9361 & 20.10 \\
+ & Remove an additional 60\% of repair edges & 0.9305 & 18.28 \\
+ & NGFix (best recall) & 0.9264 & 16.92 \\
+\bottomrule
+\end{tabular}
+\end{table}

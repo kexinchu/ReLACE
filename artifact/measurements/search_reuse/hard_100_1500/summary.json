@@ -1,0 +1,99 @@
+{
+  "capture": {
+    "queries": 1000,
+    "rounds": 3,
+    "mean_ms": 0.7966060506666666,
+    "p50_ms": 0.775801,
+    "p95_ms": 1.22818115,
+    "p99_ms": 1.505705929999998,
+    "ndc": 2160.867,
+    "recall100": 0.044460000000000006,
+    "payload_bytes": 26730.404,
+    "cap_hits": 0
+  },
+  "continue": {
+    "queries": 1000,
+    "rounds": 3,
+    "mean_ms": 8.351157079333333,
+    "p50_ms": 8.1523865,
+    "p95_ms": 12.976713899999993,
+    "p99_ms": 15.760559259999999,
+    "ndc": 17451.64,
+    "recall100": 0.86316,
+    "payload_bytes": 26730.404,
+    "cap_hits": 0
+  },
+  "fresh": {
+    "queries": 1000,
+    "rounds": 3,
+    "mean_ms": 8.736386168333333,
+    "p50_ms": 8.460472,
+    "p95_ms": 13.740056899999999,
+    "p99_ms": 16.330625519999998,
+    "ndc": 19612.507,
+    "recall100": 0.86316,
+    "payload_bytes": 800.0,
+    "cap_hits": 0
+  },
+  "native_serving": {
+    "queries": 1000,
+    "rounds": 3,
+    "mean_ms": 0.45982699166666663,
+    "p50_ms": 0.452635,
+    "p95_ms": 0.6632184499999996,
+    "p99_ms": 0.8072987299999996,
+    "ndc": 2159.892,
+    "recall100": 0.044460000000000006,
+    "payload_bytes": 0.0,
+    "cap_hits": 0
+  },
+  "saved": {
+    "queries": 1000,
+    "rounds": 3,
+    "mean_ms": 0.00023173566666666667,
+    "p50_ms": 0.00021799999999999999,
+    "p95_ms": 0.0003770499999999997,
+    "p99_ms": 0.0005800099999999997,
+    "ndc": 0.0,
+    "recall100": 0.044460000000000006,
+    "payload_bytes": 800.0,
+    "cap_hits": 0
+  },
+  "seed": {
+    "queries": 1000,
+    "rounds": 3,
+    "mean_ms": 8.687159068,
+    "p50_ms": 8.4377055,
+    "p95_ms": 13.6700576,
+    "p99_ms": 16.27109286999999,
+    "ndc": 19304.579,
+    "recall100": 0.86316,
+    "payload_bytes": 800.0,
+    "cap_hits": 0
+  },
+  "serving": {
+    "queries": 1000,
+    "rounds": 3,
+    "mean_ms": 0.7912746523333334,
+    "p50_ms": 0.7590475,
+    "p95_ms": 1.2351307,
+    "p99_ms": 1.5115615399999978,
+    "ndc": 2160.867,
+    "recall100": 0.044460000000000006,
+    "payload_bytes": 0.0,
+    "cap_hits": 0
+  },
+  "provenance": {
+    "gt_used_only_offline": "experiments/t2i10m_query_sets/queries/hard_10k.gt.bin",
+    "neighbors_sha256": "6180522f7e398b9b0371f965c1f14c8d4e5cf2eaef18e170c2ba04034ce8e437",
+    "capture_minus_serving_mean_ms": 0.005331398333333182,
+    "capture_minus_native_serving_mean_ms": 0.33677905899999994,
+    "evaluator_sha256": "a225c811d5b31c168ca45ded120d70ee72181739d22e483eea5154faea60961f",
+    "percentiles": "pooled query latency across repeated timing rounds; no claim of independent data seeds"
+  },
+  "paired_comparisons": {
+    "seed_matches_fresh": 0.999,
+    "continue_matches_fresh": 1.0,
+    "native_serving_matches_capture": 0.999
+  }
+}

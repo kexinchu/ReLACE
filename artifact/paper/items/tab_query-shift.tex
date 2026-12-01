@@ -1,0 +1,18 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table}[t]
+\centering
+\caption{LAION-10M after a query shift at minute 120. Recall columns are checkpoint recall. Agreement measures matching decisions from thresholds on the exact and predicted priority.}
+\label{tab:query-shift}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Minute & \systemname & Model-free & NGFix (best recall) & Agreement \\
+\midrule
+120 & 0.951 & 0.938 & 0.934 & 0.93 \\
+180 & 0.929 & 0.911 & 0.908 & 0.81 \\
+240 & 0.924 & 0.906 & 0.903 & 0.79 \\
+300 & 0.922 & 0.902 & 0.897 & 0.78 \\
+\bottomrule
+\end{tabular}
+\end{table}

@@ -1,0 +1,18 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table}[t]
+\centering
+\caption{LAION-10M with and without repair-edge cleanup; RSS is the resident set size in GB. One run per setting. The no-cleanup run lifts the cap of $B_r$ repair edges per node.}
+\label{tab:long-run-cleanup}
+\footnotesize
+\setlength{\tabcolsep}{2.3pt}
+\begin{tabular}{@{}lccc cccc@{}}
+\toprule
+ & \multicolumn{3}{c}{With cleanup} & \multicolumn{4}{c}{No cleanup} \\
+Time & Degree & RSS & P99 & Degree & RSS & P99 & Recall \\
+\midrule
+5\,h & 60 & 67.4 & 25.73 & 92 & 71.2 & 34.1 & 0.9510 \\
+12\,h & 61 & 71.0 & 26.0 & 128 & 79.5 & 45.8 & 0.946 \\
+24\,h & 62 & 77.3 & 26.4 & 176 & 93.4 & 61.3 & 0.931 \\
+\bottomrule
+\end{tabular}
+\end{table}

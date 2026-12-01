@@ -1,0 +1,41 @@
+{
+  "command": [
+    "taskset",
+    "-c",
+    "40",
+    "${REPO_ROOT}/NGFix/build/test/bench_search_reuse",
+    "--index",
+    "${REPO_ROOT}/experiments/t2i10m_query_sets/index/base_after_insert.index",
+    "--queries",
+    "${REPO_ROOT}/experiments/t2i10m_query_sets/queries/easy_10k.fbin",
+    "--out",
+    "${REPO_ROOT}/experiments/search_reuse_ablation/formal/easy_100_1500",
+    "--count",
+    "1000",
+    "--rounds",
+    "3",
+    "--seed-ef",
+    "100",
+    "--repair-ef",
+    "1500",
+    "--max-ndc",
+    "100000",
+    "--rng-seed",
+    "42"
+  ],
+  "start_unix": 1792619880.9868772,
+  "sources_sha256": {
+    "NGFix/test/bench_search_reuse.cc": "6c645bb0675721f0aa9f09974a79e9563fb8bcb78eb4b209123ae8dec1e8b6fc",
+    "NGFix/ngfixlib/search/bounded_reuse.h": "cf1d8f3b946e5fa39d26cad8812203b72eb792239c1230cb424b56aaa0f2e79b",
+    "NGFix/ngfixlib/graph/hnsw_ngfix.h": "b51cdf953e60abc325f488daaefa615a9b399b820ac34084d074e3155f9cb119",
+    "experiments/search_reuse_ablation/evaluate.py": "a62d332890af3d063e04a59f29bba3f89092c8d0e5c3218481c7722f5a538141"
+  },
+  "binary_sha256": "73a3e1e80e94a63c3f5803f6fa99814e333319ab24de113e05c993ed33d2a900",
+  "queries_sha256": "388ff9482e0c0a23d29ba002d115f29a9ff0f9011b7b0749a64026af3397a528",
+  "index_stat": {
+    "size": 10793054776,
+    "mtime_ns": 1792316932194624599
+  },
+  "scope": "unchanged 12M graph; first 1000 rows of each existing query cohort; repeated timings, not independent data seeds",
+  "search_completed_unix": 1792619955.0369277
+}

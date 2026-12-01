@@ -1,0 +1,29 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table}[t]
+\centering
+\caption{Search latency in ms of the test queries before, during, and after one repair phase of OOD-DiskANN and NGFix.}
+\label{tab:rebuild-latency}
+\small
+\setlength{\tabcolsep}{8pt}
+\newcommand{\rel}[1]{{\footnotesize #1}}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Phase & Average & P50 & P95 & P99 \\
+\midrule
+\multicolumn{5}{@{}l}{OOD-DiskANN} \\
+Before & 4.742 & 4.642 & 6.909 & 8.293 \\
+During & 22.895 & 6.468 & 24.118 & 26.102 \\
+\rel{\quad vs.\ Before} & \rel{+383\%} & \rel{+39\%} & \rel{+249\%} & \rel{+215\%} \\
+After  & 4.998 & 4.898 & 7.577 & 8.741 \\
+\rel{\quad vs.\ Before} & \rel{+5.4\%} & \rel{+5.5\%} & \rel{+9.7\%} & \rel{+5.4\%} \\
+\midrule
+\multicolumn{5}{@{}l}{NGFix} \\
+Before & 3.467 & 3.375 & 4.381 & 5.201 \\
+During & 7.573 & 4.039 & 20.551 & 21.313 \\
+\rel{\quad vs.\ Before} & \rel{+118\%} & \rel{+20\%} & \rel{+369\%} & \rel{+310\%} \\
+After  & 3.602 & 3.484 & 4.585 & 5.465 \\
+\rel{\quad vs.\ Before} & \rel{+3.9\%} & \rel{+3.2\%} & \rel{+4.7\%} & \rel{+5.1\%} \\
+\bottomrule
+\end{tabular}
+\vspace{-0.5em}
+\end{table}

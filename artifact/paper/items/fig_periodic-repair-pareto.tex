@@ -1,0 +1,18 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/exp2_embedded_pareto_legend.pdf}\\[-0.15em]
+    \subfloat[T2I-10M]{
+        \includegraphics[width=0.32\linewidth]{figures/exp2_embedded_pareto_t2i10m.pdf}
+    }\hfill
+    \subfloat[LAION-10M]{
+        \includegraphics[width=0.32\linewidth]{figures/exp2_embedded_pareto_laion10m.pdf}
+    }\hfill
+    \subfloat[WebVid-8M]{
+        \includegraphics[width=0.32\linewidth]{figures/exp2_embedded_pareto_webvid8m.pdf}
+    }
+    \caption{Five-hour fixed-reference recall, labeled Recall@10, versus maintenance CPU. Stars mark the reported settings: \systemname, NGFix-C for NGFix (best recall), and NGFix-L for NGFix (lowest cost); \autoref{tab:periodic-repair-main} also reports their P99.}
+    \label{fig:periodic-repair-pareto}
+\Description{Three scatter plots compare fixed-reference recall with maintenance CPU on T2I, LAION, and WebVid.}
+
+\end{figure}

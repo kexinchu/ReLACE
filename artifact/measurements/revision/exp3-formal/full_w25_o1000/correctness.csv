@@ -1,0 +1,2 @@
+dataset,config_id,deleted_vertices_returned,invalid_adjacency_references,premature_id_reuse,degree_bound_violations,deadlocks_stalls,total_graph_mutations,scanned_vertices,scanned_edges,lock_wait_p95_us,lock_wait_p99_us
+LAION-10M,full_w25_o1000,0,0,0,0,0,12680055,10364442,654661964,1.024,2.048

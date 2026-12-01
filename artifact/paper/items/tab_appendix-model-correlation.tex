@@ -1,0 +1,17 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table}[t]
+    \centering
+    \small
+    \caption{Pearson correlation between estimated and exact repair priorities on held-out samples. Each model estimates recall; priority combines missed recall with exact fragmentation.}
+    \label{tab:appendix-model-correlation}
+    \begin{tabular}{lccc}
+        \toprule
+        \textbf{Model} & \textbf{T2I-10M} & \textbf{LAION-10M} & \textbf{WebVid-8M} \\
+        \midrule
+        Multilayer perceptron & 0.6671 & 0.7956 & 0.7982 \\
+        Decision Tree  & 0.7822 & 0.6848 & 0.7613 \\
+        Random Forest  & 0.7635 & 0.7427 & 0.7785 \\
+        GBDT           & 0.9573 & 0.8836 & 0.8598 \\
+        \bottomrule
+    \end{tabular}
+\end{table}

@@ -48,25 +48,20 @@ native build expects:
 Python dependencies vary by script. The model utilities list their dependencies
 in `Models/requirements.txt`.
 
-## Data
+## Data and Models
 
-Datasets and generated graph indexes are not included in this repository. The
-experiment scripts assume a local `data/` directory with binary vectors,
-queries, ground truth, and indexes.
-
-The helper script below downloads/prepares the public vector files used by the
-prototype where possible:
+[Data/model/index instructions](datasets/README.md) describe the exact available
+models, recorded input identities, preparation utilities, and unresolved dataset
+and index provenance. Restore the published runtime models with:
 
 ```bash
-cd relance-rfc
-bash prepare_data.sh t2i-10M
-bash prepare_data.sh laion-10M
-bash prepare_data.sh clip-webvid-2.5M
+python3 scripts/restore_models.py
 ```
 
-Some experiments also require prebuilt HNSW/NGFix/ReLACE indexes. Those indexes
-are large generated artifacts and should be rebuilt locally or obtained from the
-artifact bundle.
+The compressed models are included under `artifact/models/`; raw vectors and
+large initial indexes are external inputs. WebVid-2.5M download scripts are not
+a substitute for the paper's WebVid-8M data. Consult the instructions before
+starting a large experiment.
 
 ## Build
 
@@ -95,10 +90,21 @@ that directory when building. See [native build instructions](docs/BUILD.md)
 for target mappings, optional benchmark targets, and the earlier `relance-rfc`
 variant. External baseline builds are described in `baselines/README.md`.
 
-The source/PDF update does not yet provide a complete reproduction package for
-every figure in the extended paper. Dataset/model acquisition and the mapping
-from current paper figures to experiment configurations and results are still
-being consolidated. Existing experiment scripts retain their recorded settings.
+The [paper-to-artifact map](docs/PAPER_MAP.md) identifies available plotting
+inputs, per-query measurements, historical configurations, and missing run
+provenance for every figure/table. Existing experiment scripts retain their
+recorded settings; historical runs must not be relabeled as the latest protocol.
+See [baseline availability](baselines/AVAILABILITY.md) for integrations and gaps.
+
+## Paper Artifact Map
+
+Start with [the figure/table map](docs/PAPER_MAP.md). For lightweight validation:
+
+```bash
+python3 -m pip install -r scripts/paper/requirements.txt
+python3 scripts/paper/check_search_reuse.py
+python3 scripts/revision_experiments/selftest_analysis.py
+```
 
 ## Reproducing Key Experiments
 

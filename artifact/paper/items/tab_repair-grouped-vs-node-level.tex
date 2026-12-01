@@ -1,0 +1,21 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table}[t]
+    \centering
+    \setlength{\tabcolsep}{3.0pt}
+    \caption{One-round repair cost per target and recall gain, with $K_r=100$ and $\mathit{efSearch}=100$. $m$ is the group count; $\Delta R$ is the gain in recall@10 after one repair round, in percentage points, measured separately for each method.}
+    \label{tab:repair-grouped-vs-node-level}
+    \begin{tabular}{@{}llrrr@{}}
+      \toprule
+      Dataset & Method & Mean $m$ & Cost (ms/target) & $\Delta R$ \\
+      \midrule
+      \multirow{2}{*}{T2I-10M} & Node-level & --- & 0.1701 & 0.66 \\
+       & Grouped & 27.2 & 0.0649 & 0.70 \\
+      \midrule
+      \multirow{2}{*}{LAION-10M} & Node-level & --- & 0.1089 & 1.12 \\
+       & Grouped & 42.2 & 0.0745 & 1.10 \\
+      \midrule
+      \multirow{2}{*}{WebVid-8M} & Node-level & --- & 0.3003 & 0.41 \\
+       & Grouped & 36.3 & 0.1187 & 0.19 \\
+      \bottomrule
+    \end{tabular}
+  \end{table}

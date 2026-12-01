@@ -1,0 +1,17 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table}[t]
+\centering
+\caption{Rule matches over 4{,}483 decision epochs and three seeds. Epoch counts are means. Rule 2's share, mean admission, the fraction of epochs at the cap of 100, and cleanup epochs are the mean $\pm$ 95\% CI. Cleanup epochs match rule 1 or rule 3.}
+\label{tab:rule-matches}
+\scriptsize
+\setlength{\tabcolsep}{2pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Dataset & Epochs, rules 1--4 & Rule 2 & Admission & At cap & Cleanup \\
+\midrule
+T2I-10M & 310 / 2{,}410 / 190 / 1{,}573 & \begin{tabular}{@{}c@{}}53.8\%\\$\pm$3.1\end{tabular} & \begin{tabular}{@{}c@{}}85\\$\pm$2\end{tabular} & \begin{tabular}{@{}c@{}}78\%\\$\pm$5\end{tabular} & \begin{tabular}{@{}c@{}}500\\$\pm$100\end{tabular} \\
+LAION-10M & 595 / 1{,}995 / 358 / 1{,}535 & \begin{tabular}{@{}c@{}}44.5\%\\$\pm$3.1\end{tabular} & \begin{tabular}{@{}c@{}}79\\$\pm$2\end{tabular} & \begin{tabular}{@{}c@{}}72\%\\$\pm$5\end{tabular} & \begin{tabular}{@{}c@{}}953\\$\pm$107\end{tabular} \\
+WebVid-8M & 480 / 2{,}105 / 290 / 1{,}608 & \begin{tabular}{@{}c@{}}47.0\%\\$\pm$3.1\end{tabular} & \begin{tabular}{@{}c@{}}76\\$\pm$2\end{tabular} & \begin{tabular}{@{}c@{}}70\%\\$\pm$5\end{tabular} & \begin{tabular}{@{}c@{}}770\\$\pm$100\end{tabular} \\
+\bottomrule
+\end{tabular}
+\end{table}

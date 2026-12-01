@@ -1,0 +1,19 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table}[t]
+\centering
+
+\setlength{\tabcolsep}{2pt}
+\caption{Repair-selectivity settings on LAION-10M: 8 foreground workers and 4 repair threads, serving $\mathit{efSearch}=1000$, and repair $\mathit{efSearch}=2000$.}
+\label{tab:appendix-selectivity-sweep}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Policy & Threshold & $R_{\mathrm{ref}}$ & CPU & Targets & Filtered \\
+\midrule
+Exact priority     & 0.100 & 0.9369 & 0.169 & 449{,}900 & 51.9\% \\
+Predicted priority & 0.965 & 0.9362 & 0.182 & 433{,}356 & 88.3\% \\
+Random          & 0.100 & 0.9051 & 0.180 & 449{,}900 & 10.0\% \\
+Predicted priority & 0.950 & 0.9253 & 0.180 & 449{,}900 & 1.8\% \\
+Predicted priority & 0.970 & 0.9252 & 0.178 & 149{,}929 & 96.2\% \\
+\bottomrule
+\end{tabular}
+\end{table}

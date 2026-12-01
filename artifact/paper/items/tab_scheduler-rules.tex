@@ -1,0 +1,18 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table}[t]
+  \centering
+  \footnotesize
+  \setlength{\tabcolsep}{3.2pt}
+  \caption{Rules of adjustable admission. $L_t$ is the P95 search latency and $H_t$ the P95 predicted recall@10 in epoch $t$.}
+  \label{tab:scheduler-rules}
+  \begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}cll@{}}
+  \toprule
+  Order & Trigger & Action for the next epoch \\
+  \midrule
+  1 & $L_t>L_{\max}$ & Admit no new repairs; extra cleanup \\
+  2 & $H_t<H_{\max}$ & Raise the allowance \\
+  3 & $L_t>L_{\min}$ & Lower the allowance \\
+  4 & Otherwise & Keep the allowance \\
+  \bottomrule
+  \end{tabular*}
+\end{table}

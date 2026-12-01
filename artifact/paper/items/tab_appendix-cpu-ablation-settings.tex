@@ -1,0 +1,20 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table}[t]
+\centering
+\caption{Settings for the LAION-10M admission ablations.}
+\label{tab:appendix-cpu-ablation-settings}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+ & Fixed & Batched \\
+\midrule
+Period & 4\,s & 40\,min \\
+Repair threads & 4 & 4 \\
+Targets / round & 100 & 60{,}000 \\
+Repair routine & \multicolumn{2}{c}{grouped} \\
+Edge removal & \multicolumn{2}{c}{cleanup} \\
+Delete policy & \multicolumn{2}{c}{tombstone, then adjacency clearing} \\
+\bottomrule
+\end{tabular}
+\end{table}

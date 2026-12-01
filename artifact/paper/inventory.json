@@ -1,0 +1,708 @@
+[
+  {
+    "label": "fig:intro-maintenance",
+    "aliases": [],
+    "number": "1",
+    "kind": "figure",
+    "section": "main",
+    "source": "artifact/paper/items/fig_intro-maintenance.tex",
+    "figures": [
+      "artifact/paper/figures/fig1_intro_legend.pdf",
+      "artifact/paper/figures/fig1_intro_t2i10m.pdf",
+      "artifact/paper/figures/fig1_intro_laion10m.pdf"
+    ],
+    "status": "processed_data",
+    "evidence": [
+      "Results/Fig6-Dynamic/Runtime-T2I-10M/runtime_updates_only.csv",
+      "Results/Fig6-Dynamic/Runtime-LAION-10M/runtime_updates_only.csv",
+      "scripts/paper/plot_fig1_intro.py"
+    ],
+    "commands": [
+      "python3 scripts/paper/plot_fig1_intro.py --out-dir /tmp/relace-fig1"
+    ],
+    "notes": "Plots existing avg_recall CSV values; original checkpoint-GT provenance is not established by these CSVs."
+  },
+  {
+    "label": "tab:comparison",
+    "aliases": [],
+    "number": "1",
+    "kind": "table",
+    "section": "main",
+    "source": "artifact/paper/items/tab_comparison.tex",
+    "figures": [],
+    "status": "descriptive",
+    "evidence": [],
+    "commands": [],
+    "notes": "Design, configuration, or dataset description; no empirical result is reconstructed from this excerpt. Dataset identities and runtime parameter correspondence still require the data manifest."
+  },
+  {
+    "label": "fig:easy-or-hard-queries",
+    "aliases": [],
+    "number": "2",
+    "kind": "figure",
+    "section": "main",
+    "source": "artifact/paper/items/fig_easy-or-hard-queries.tex",
+    "figures": [
+      "artifact/paper/figures/obs1_legend.pdf",
+      "artifact/paper/figures/obs1_gain_per_second.pdf",
+      "artifact/paper/figures/obs1_gain_by_cohort.pdf"
+    ],
+    "status": "processed_data",
+    "evidence": [
+      "experiments/t2i10m_query_sets/figures/gain_by_difficulty.csv",
+      "experiments/t2i10m_query_sets/results",
+      "experiments/t2i10m_query_sets/plot_gain_by_difficulty.py"
+    ],
+    "commands": [
+      "python3 experiments/t2i10m_query_sets/plot_gain_by_difficulty.py",
+      "bash experiments/t2i10m_query_sets/run_pipeline.sh"
+    ],
+    "notes": "10M base + 2M inserted, 10K repair targets, ef=100. Repair times are embedded constants from historical logs; cohort CSV is processed data. Pipeline requires large external inputs and does not independently establish every plotted constant."
+  },
+  {
+    "label": "tab:knn-acquisition",
+    "aliases": [],
+    "number": "2",
+    "kind": "table",
+    "section": "main",
+    "source": "artifact/paper/items/tab_knn-acquisition.tex",
+    "figures": [],
+    "status": "candidate_evidence",
+    "evidence": [
+      "experiments/t2i10m_query_sets/results/knn_ood_r100",
+      "experiments/t2i10m_query_sets/results/knn_papers",
+      "NGFix/test/bench_knn_ood.cc"
+    ],
+    "commands": [],
+    "notes": "Original per-query measurements are included. Match method/stopping criteria to the table before rerunning; this target-recall stopping experiment differs from bounded beam stopping in Table A5."
+  },
+  {
+    "label": "tab:rebuild-latency",
+    "aliases": [],
+    "number": "3",
+    "kind": "table",
+    "section": "main",
+    "source": "artifact/paper/items/tab_rebuild-latency.tex",
+    "figures": [],
+    "status": "candidate_evidence",
+    "evidence": [
+      "experiments/t2i10m_query_sets/results/interfere_hard.csv",
+      "experiments/t2i10m_query_sets/results/interfere_ood_diskann_hard.csv",
+      "NGFix/test/bench_search_repair_interfere.cc"
+    ],
+    "commands": [],
+    "notes": "Recorded before/during/after measurements located; complete OOD-DiskANN run command and measurement-source revision are not established."
+  },
+  {
+    "label": "fig:relace-architecture",
+    "aliases": [],
+    "number": "3",
+    "kind": "figure",
+    "section": "main",
+    "source": "artifact/paper/items/fig_relace-architecture.tex",
+    "figures": [],
+    "status": "descriptive",
+    "evidence": [],
+    "commands": [],
+    "notes": "Design, configuration, or dataset description; no empirical result is reconstructed from this excerpt. Dataset identities and runtime parameter correspondence still require the data manifest."
+  },
+  {
+    "label": "tab:scheduler-rules",
+    "aliases": [],
+    "number": "4",
+    "kind": "table",
+    "section": "main",
+    "source": "artifact/paper/items/tab_scheduler-rules.tex",
+    "figures": [],
+    "status": "descriptive",
+    "evidence": [],
+    "commands": [],
+    "notes": "Design, configuration, or dataset description; no empirical result is reconstructed from this excerpt. Dataset identities and runtime parameter correspondence still require the data manifest."
+  },
+  {
+    "label": "fig:grouped-repair",
+    "aliases": [],
+    "number": "4",
+    "kind": "figure",
+    "section": "main",
+    "source": "artifact/paper/items/fig_grouped-repair.tex",
+    "figures": [],
+    "status": "descriptive",
+    "evidence": [],
+    "commands": [],
+    "notes": "Design, configuration, or dataset description; no empirical result is reconstructed from this excerpt. Dataset identities and runtime parameter correspondence still require the data manifest."
+  },
+  {
+    "label": "tab:cross_modal_datasets",
+    "aliases": [],
+    "number": "5",
+    "kind": "table",
+    "section": "main",
+    "source": "artifact/paper/items/tab_cross_modal_datasets.tex",
+    "figures": [],
+    "status": "descriptive",
+    "evidence": [],
+    "commands": [],
+    "notes": "Design, configuration, or dataset description; no empirical result is reconstructed from this excerpt. Dataset identities and runtime parameter correspondence still require the data manifest."
+  },
+  {
+    "label": "fig:static-evaluation",
+    "aliases": [],
+    "number": "5",
+    "kind": "figure",
+    "section": "main",
+    "source": "artifact/paper/items/fig_static-evaluation.tex",
+    "figures": [
+      "artifact/paper/figures/recall_latency_legend.pdf",
+      "artifact/paper/figures/recall_latency_t2i10m.pdf",
+      "artifact/paper/figures/recall_latency_laion10m.pdf",
+      "artifact/paper/figures/recall_latency_webvid8m.pdf"
+    ],
+    "status": "processed_data",
+    "evidence": [
+      "Results/Fig7-Static-QPS-Recall"
+    ],
+    "commands": [
+      "python3 scripts/paper/render_notebooks.py --group Fig7-Static-QPS-Recall"
+    ],
+    "notes": "Replots published CSVs with the corresponding notebooks. Historical CSVs do not prove the latest paper workload, seed count, or checkpoint-GT protocol. Runners/configs must be reconciled before claiming experiment reproduction."
+  },
+  {
+    "label": "fig:end2end-evaluation",
+    "aliases": [],
+    "number": "6",
+    "kind": "figure",
+    "section": "main",
+    "source": "artifact/paper/items/fig_end2end-evaluation.tex",
+    "figures": [
+      "artifact/paper/figures/end2end_t2i10m_legend.pdf",
+      "artifact/paper/figures/end2end_t2i10m_recall.pdf",
+      "artifact/paper/figures/end2end_t2i10m_latency.pdf",
+      "artifact/paper/figures/end2end_t2i10m_latency_p99.pdf",
+      "artifact/paper/figures/end2end_laion10m_recall.pdf",
+      "artifact/paper/figures/end2end_laion10m_latency.pdf",
+      "artifact/paper/figures/end2end_laion10m_latency_p99.pdf",
+      "artifact/paper/figures/end2end_webvid_recall.pdf",
+      "artifact/paper/figures/end2end_webvid_latency.pdf",
+      "artifact/paper/figures/end2end_webvid_latency_p99.pdf"
+    ],
+    "status": "processed_data",
+    "evidence": [
+      "Results/Fig6-Dynamic"
+    ],
+    "commands": [
+      "python3 scripts/paper/render_notebooks.py --group Fig6-Dynamic"
+    ],
+    "notes": "Replots published CSVs with the corresponding notebooks. Historical CSVs do not prove the latest paper workload, seed count, or checkpoint-GT protocol. Runners/configs must be reconciled before claiming experiment reproduction."
+  },
+  {
+    "label": "tab:update-baselines",
+    "aliases": [],
+    "number": "6",
+    "kind": "table",
+    "section": "main",
+    "source": "artifact/paper/items/tab_update-baselines.tex",
+    "figures": [],
+    "status": "missing_run_provenance",
+    "evidence": [],
+    "commands": [],
+    "notes": "Displayed values are preserved in the manuscript excerpt; original run records and exact configuration have not been located."
+  },
+  {
+    "label": "tab:volume-matched",
+    "aliases": [],
+    "number": "7",
+    "kind": "table",
+    "section": "main",
+    "source": "artifact/paper/items/tab_volume-matched.tex",
+    "figures": [],
+    "status": "missing_run_provenance",
+    "evidence": [],
+    "commands": [],
+    "notes": "Displayed values are preserved in the manuscript excerpt; original run records and exact configuration have not been located."
+  },
+  {
+    "label": "tab:cpu-ablation",
+    "aliases": [
+      "tab:repair-volume"
+    ],
+    "number": "8",
+    "kind": "table",
+    "section": "main",
+    "source": "artifact/paper/items/tab_cpu-ablation.tex",
+    "figures": [],
+    "status": "missing_run_provenance",
+    "evidence": [],
+    "commands": [],
+    "notes": "Displayed values are preserved in the manuscript excerpt; original run records and exact configuration have not been located."
+  },
+  {
+    "label": "tab:e2e-grouped",
+    "aliases": [],
+    "number": "9",
+    "kind": "table",
+    "section": "main",
+    "source": "artifact/paper/items/tab_e2e-grouped.tex",
+    "figures": [],
+    "status": "missing_run_provenance",
+    "evidence": [],
+    "commands": [],
+    "notes": "Displayed values are preserved in the manuscript excerpt; original run records and exact configuration have not been located."
+  },
+  {
+    "label": "fig:adaptive-ablation",
+    "aliases": [],
+    "number": "7",
+    "kind": "figure",
+    "section": "main",
+    "source": "artifact/paper/items/fig_adaptive-ablation.tex",
+    "figures": [
+      "artifact/paper/figures/adaptive_laion10m_recall.pdf",
+      "artifact/paper/figures/adaptive_laion10m_latency.pdf"
+    ],
+    "status": "processed_data",
+    "evidence": [
+      "Results/Fig10-Adaptive"
+    ],
+    "commands": [
+      "python3 scripts/paper/render_notebooks.py --group Fig10-Adaptive"
+    ],
+    "notes": "Replots published CSVs with the corresponding notebooks. Historical CSVs do not prove the latest paper workload, seed count, or checkpoint-GT protocol. Runners/configs must be reconciled before claiming experiment reproduction."
+  },
+  {
+    "label": "tab:long-run-cleanup",
+    "aliases": [],
+    "number": "10",
+    "kind": "table",
+    "section": "main",
+    "source": "artifact/paper/items/tab_long-run-cleanup.tex",
+    "figures": [],
+    "status": "missing_run_provenance",
+    "evidence": [],
+    "commands": [],
+    "notes": "Displayed values are preserved in the manuscript excerpt; original run records and exact configuration have not been located."
+  },
+  {
+    "label": "fig:appendix-end2end-p95",
+    "aliases": [],
+    "number": "A1",
+    "kind": "figure",
+    "section": "appendix",
+    "source": "artifact/paper/items/fig_appendix-end2end-p95.tex",
+    "figures": [
+      "artifact/paper/figures/end2end_t2i10m_legend.pdf",
+      "artifact/paper/figures/end2end_t2i10m_latency_p95.pdf",
+      "artifact/paper/figures/end2end_laion10m_latency_p95.pdf",
+      "artifact/paper/figures/end2end_webvid_latency_p95.pdf"
+    ],
+    "status": "processed_data",
+    "evidence": [
+      "Results/Fig6-Dynamic"
+    ],
+    "commands": [
+      "python3 scripts/paper/render_notebooks.py --group Fig6-Dynamic"
+    ],
+    "notes": "Replots published CSVs with the corresponding notebooks. Historical CSVs do not prove the latest paper workload, seed count, or checkpoint-GT protocol. Runners/configs must be reconciled before claiming experiment reproduction."
+  },
+  {
+    "label": "tab:periodic-repair-main",
+    "aliases": [],
+    "number": "A1",
+    "kind": "table",
+    "section": "appendix",
+    "source": "artifact/paper/items/tab_periodic-repair-main.tex",
+    "figures": [],
+    "status": "candidate_evidence",
+    "evidence": [
+      "artifact/results/ngfix_fairness",
+      "scripts/ngfix_fairness",
+      "scripts/revision_experiments/plot_exp2_pareto_embedded.py"
+    ],
+    "commands": [
+      "python3 scripts/revision_experiments/plot_exp2_pareto_embedded.py"
+    ],
+    "notes": "Historical five-hour sweep data and embedded plotting values exist. Old runner uses 1000/111.111111/13.888889 search/insert/delete rates. Do not substitute the static 30-minute exp2-formal matrix for this five-hour result, or treat legacy rates as the latest 950/45/5 protocol."
+  },
+  {
+    "label": "fig:periodic-repair-pareto",
+    "aliases": [],
+    "number": "A2",
+    "kind": "figure",
+    "section": "appendix",
+    "source": "artifact/paper/items/fig_periodic-repair-pareto.tex",
+    "figures": [
+      "artifact/paper/figures/exp2_embedded_pareto_legend.pdf",
+      "artifact/paper/figures/exp2_embedded_pareto_t2i10m.pdf",
+      "artifact/paper/figures/exp2_embedded_pareto_laion10m.pdf",
+      "artifact/paper/figures/exp2_embedded_pareto_webvid8m.pdf"
+    ],
+    "status": "candidate_evidence",
+    "evidence": [
+      "artifact/results/ngfix_fairness",
+      "scripts/ngfix_fairness",
+      "scripts/revision_experiments/plot_exp2_pareto_embedded.py"
+    ],
+    "commands": [
+      "python3 scripts/revision_experiments/plot_exp2_pareto_embedded.py"
+    ],
+    "notes": "Historical five-hour sweep data and embedded plotting values exist. Old runner uses 1000/111.111111/13.888889 search/insert/delete rates. Do not substitute the static 30-minute exp2-formal matrix for this five-hour result, or treat legacy rates as the latest 950/45/5 protocol."
+  },
+  {
+    "label": "tab:periodic-repair-configs",
+    "aliases": [],
+    "number": "A2",
+    "kind": "table",
+    "section": "appendix",
+    "source": "artifact/paper/items/tab_periodic-repair-configs.tex",
+    "figures": [],
+    "status": "candidate_evidence",
+    "evidence": [
+      "artifact/results/ngfix_fairness",
+      "scripts/ngfix_fairness",
+      "scripts/revision_experiments/plot_exp2_pareto_embedded.py"
+    ],
+    "commands": [
+      "python3 scripts/revision_experiments/plot_exp2_pareto_embedded.py"
+    ],
+    "notes": "Historical five-hour sweep data and embedded plotting values exist. Old runner uses 1000/111.111111/13.888889 search/insert/delete rates. Do not substitute the static 30-minute exp2-formal matrix for this five-hour result, or treat legacy rates as the latest 950/45/5 protocol."
+  },
+  {
+    "label": "fig:appendix-adaptive-ablation",
+    "aliases": [],
+    "number": "A3",
+    "kind": "figure",
+    "section": "appendix",
+    "source": "artifact/paper/items/fig_appendix-adaptive-ablation.tex",
+    "figures": [
+      "artifact/paper/figures/adaptive_t2i10m_recall.pdf",
+      "artifact/paper/figures/adaptive_t2i10m_latency.pdf",
+      "artifact/paper/figures/adaptive_webvid8m_recall.pdf",
+      "artifact/paper/figures/adaptive_webvid8m_latency.pdf"
+    ],
+    "status": "processed_data",
+    "evidence": [
+      "Results/Fig10-Adaptive"
+    ],
+    "commands": [
+      "python3 scripts/paper/render_notebooks.py --group Fig10-Adaptive"
+    ],
+    "notes": "Replots published CSVs with the corresponding notebooks. Historical CSVs do not prove the latest paper workload, seed count, or checkpoint-GT protocol. Runners/configs must be reconciled before claiming experiment reproduction."
+  },
+  {
+    "label": "tab:appendix-cpu-ablation-settings",
+    "aliases": [],
+    "number": "A3",
+    "kind": "table",
+    "section": "appendix",
+    "source": "artifact/paper/items/tab_appendix-cpu-ablation-settings.tex",
+    "figures": [],
+    "status": "descriptive",
+    "evidence": [],
+    "commands": [],
+    "notes": "Design, configuration, or dataset description; no empirical result is reconstructed from this excerpt. Dataset identities and runtime parameter correspondence still require the data manifest."
+  },
+  {
+    "label": "tab:repair-grouped-vs-node-level",
+    "aliases": [],
+    "number": "A4",
+    "kind": "table",
+    "section": "appendix",
+    "source": "artifact/paper/items/tab_repair-grouped-vs-node-level.tex",
+    "figures": [],
+    "status": "missing_run_provenance",
+    "evidence": [],
+    "commands": [],
+    "notes": "Displayed values are preserved in the manuscript excerpt; original run records and exact configuration have not been located."
+  },
+  {
+    "label": "tab:bounded-search-reuse",
+    "aliases": [],
+    "number": "A5",
+    "kind": "table",
+    "section": "appendix",
+    "source": "artifact/paper/items/tab_bounded-search-reuse.tex",
+    "figures": [],
+    "status": "per_query_measurements",
+    "evidence": [
+      "artifact/measurements/search_reuse",
+      "experiments/search_reuse_ablation/evaluate.py",
+      "experiments/search_reuse_ablation/run_formal.py"
+    ],
+    "commands": [
+      "python3 scripts/paper/check_search_reuse.py"
+    ],
+    "notes": "Three timing repetitions on the same 1000-query cohorts, not three independent seeds. Evaluated per-query recall is supplied; recomputing recall from IDs requires neighbors.csv and matching GT, not included here. Formal runner creates these when original graph/query inputs are restored."
+  },
+  {
+    "label": "tab:appendix-search-breakdown",
+    "aliases": [],
+    "number": "A6",
+    "kind": "table",
+    "section": "appendix",
+    "source": "artifact/paper/items/tab_appendix-search-breakdown.tex",
+    "figures": [],
+    "status": "missing_run_provenance",
+    "evidence": [],
+    "commands": [],
+    "notes": "Displayed values are preserved in the manuscript excerpt; original run records and exact configuration have not been located."
+  },
+  {
+    "label": "tab:appendix-br-sweep",
+    "aliases": [],
+    "number": "A7",
+    "kind": "table",
+    "section": "appendix",
+    "source": "artifact/paper/items/tab_appendix-br-sweep.tex",
+    "figures": [],
+    "status": "missing_run_provenance",
+    "evidence": [],
+    "commands": [],
+    "notes": "Displayed values are preserved in the manuscript excerpt; original run records and exact configuration have not been located."
+  },
+  {
+    "label": "tab:appendix-recall-features",
+    "aliases": [],
+    "number": "A8",
+    "kind": "table",
+    "section": "appendix",
+    "source": "artifact/paper/items/tab_appendix-recall-features.tex",
+    "figures": [],
+    "status": "descriptive",
+    "evidence": [],
+    "commands": [],
+    "notes": "Design, configuration, or dataset description; no empirical result is reconstructed from this excerpt. Dataset identities and runtime parameter correspondence still require the data manifest."
+  },
+  {
+    "label": "tab:appendix-model-correlation",
+    "aliases": [],
+    "number": "A9",
+    "kind": "table",
+    "section": "appendix",
+    "source": "artifact/paper/items/tab_appendix-model-correlation.tex",
+    "figures": [],
+    "status": "missing_run_provenance",
+    "evidence": [],
+    "commands": [],
+    "notes": "Displayed values are preserved in the manuscript excerpt; original run records and exact configuration have not been located."
+  },
+  {
+    "label": "fig:appendix-gbdt-overhead",
+    "aliases": [],
+    "number": "A4",
+    "kind": "figure",
+    "section": "appendix",
+    "source": "artifact/paper/items/fig_appendix-gbdt-overhead.tex",
+    "figures": [
+      "artifact/paper/figures/latency_vs_batch_size_gbdt_labeled.pdf"
+    ],
+    "status": "missing_run_provenance",
+    "evidence": [],
+    "commands": [],
+    "notes": "Displayed values are preserved in the manuscript excerpt; original run records and exact configuration have not been located."
+  },
+  {
+    "label": "tab:calibration-cost",
+    "aliases": [],
+    "number": "A10",
+    "kind": "table",
+    "section": "appendix",
+    "source": "artifact/paper/items/tab_calibration-cost.tex",
+    "figures": [],
+    "status": "missing_run_provenance",
+    "evidence": [],
+    "commands": [],
+    "notes": "Displayed values are preserved in the manuscript excerpt; original run records and exact configuration have not been located."
+  },
+  {
+    "label": "tab:score-forms",
+    "aliases": [],
+    "number": "A11",
+    "kind": "table",
+    "section": "appendix",
+    "source": "artifact/paper/items/tab_score-forms.tex",
+    "figures": [],
+    "status": "missing_run_provenance",
+    "evidence": [],
+    "commands": [],
+    "notes": "Displayed values are preserved in the manuscript excerpt; original run records and exact configuration have not been located."
+  },
+  {
+    "label": "tab:appendix-selectivity-sweep",
+    "aliases": [],
+    "number": "A12",
+    "kind": "table",
+    "section": "appendix",
+    "source": "artifact/paper/items/tab_appendix-selectivity-sweep.tex",
+    "figures": [],
+    "status": "candidate_evidence",
+    "evidence": [
+      "artifact/results/selectivity_ablation",
+      "scripts/selectivity_ablation"
+    ],
+    "commands": [],
+    "notes": "Historical LAION selectivity settings/results located; old load differs from the current paper default. No assertion that every current table cell follows from these files."
+  },
+  {
+    "label": "fig:recall-model-evaluation",
+    "aliases": [],
+    "number": "A5",
+    "kind": "figure",
+    "section": "appendix",
+    "source": "artifact/paper/items/fig_recall-model-evaluation.tex",
+    "figures": [
+      "artifact/paper/figures/repair_90recall_avg_latency_legend.pdf",
+      "artifact/paper/figures/text2image10m_repair_90recall_avg_latency_ms.pdf",
+      "artifact/paper/figures/laion10m_repair_90recall_avg_latency_ms.pdf",
+      "artifact/paper/figures/webvid8m_repair_90recall_avg_latency_ms.pdf"
+    ],
+    "status": "missing_run_provenance",
+    "evidence": [],
+    "commands": [],
+    "notes": "Displayed values are preserved in the manuscript excerpt; original run records and exact configuration have not been located."
+  },
+  {
+    "label": "fig:repair-worthiness-stability",
+    "aliases": [],
+    "number": "A6",
+    "kind": "figure",
+    "section": "appendix",
+    "source": "artifact/paper/items/fig_repair-worthiness-stability.tex",
+    "figures": [
+      "artifact/paper/figures/accuracy_vs_updated_time.pdf"
+    ],
+    "status": "missing_run_provenance",
+    "evidence": [],
+    "commands": [],
+    "notes": "Displayed values are preserved in the manuscript excerpt; original run records and exact configuration have not been located."
+  },
+  {
+    "label": "tab:query-shift",
+    "aliases": [],
+    "number": "A13",
+    "kind": "table",
+    "section": "appendix",
+    "source": "artifact/paper/items/tab_query-shift.tex",
+    "figures": [],
+    "status": "missing_run_provenance",
+    "evidence": [],
+    "commands": [],
+    "notes": "Displayed values are preserved in the manuscript excerpt; original run records and exact configuration have not been located."
+  },
+  {
+    "label": "tab:appendix-scheduler-config",
+    "aliases": [],
+    "number": "A14",
+    "kind": "table",
+    "section": "appendix",
+    "source": "artifact/paper/items/tab_appendix-scheduler-config.tex",
+    "figures": [],
+    "status": "descriptive",
+    "evidence": [],
+    "commands": [],
+    "notes": "Design, configuration, or dataset description; no empirical result is reconstructed from this excerpt. Dataset identities and runtime parameter correspondence still require the data manifest."
+  },
+  {
+    "label": "tab:scheduler-sensitivity",
+    "aliases": [],
+    "number": "A15",
+    "kind": "table",
+    "section": "appendix",
+    "source": "artifact/paper/items/tab_scheduler-sensitivity.tex",
+    "figures": [],
+    "status": "missing_run_provenance",
+    "evidence": [],
+    "commands": [],
+    "notes": "Displayed values are preserved in the manuscript excerpt; original run records and exact configuration have not been located."
+  },
+  {
+    "label": "tab:rule-matches",
+    "aliases": [],
+    "number": "A16",
+    "kind": "table",
+    "section": "appendix",
+    "source": "artifact/paper/items/tab_rule-matches.tex",
+    "figures": [],
+    "status": "missing_run_provenance",
+    "evidence": [],
+    "commands": [],
+    "notes": "Displayed values are preserved in the manuscript excerpt; original run records and exact configuration have not been located."
+  },
+  {
+    "label": "tab:deletion-burst",
+    "aliases": [],
+    "number": "A17",
+    "kind": "table",
+    "section": "appendix",
+    "source": "artifact/paper/items/tab_deletion-burst.tex",
+    "figures": [],
+    "status": "missing_run_provenance",
+    "evidence": [],
+    "commands": [],
+    "notes": "Displayed values are preserved in the manuscript excerpt; original run records and exact configuration have not been located."
+  },
+  {
+    "label": "fig:scalability-writes",
+    "aliases": [],
+    "number": "A7",
+    "kind": "figure",
+    "section": "appendix",
+    "source": "artifact/paper/items/fig_scalability-writes.tex",
+    "figures": [
+      "artifact/paper/figures/writes_recall_vs_time.pdf",
+      "artifact/paper/figures/writes_latency_vs_time.pdf"
+    ],
+    "status": "processed_data",
+    "evidence": [
+      "Results/Fig12-Scale-Write"
+    ],
+    "commands": [
+      "python3 scripts/paper/render_notebooks.py --group Fig12-Scale-Write"
+    ],
+    "notes": "Replots published CSVs with the corresponding notebooks. Historical CSVs do not prove the latest paper workload, seed count, or checkpoint-GT protocol. Runners/configs must be reconciled before claiming experiment reproduction."
+  },
+  {
+    "label": "tab:appendix-runtime-overhead",
+    "aliases": [],
+    "number": "A18",
+    "kind": "table",
+    "section": "appendix",
+    "source": "artifact/paper/items/tab_appendix-runtime-overhead.tex",
+    "figures": [],
+    "status": "candidate_evidence",
+    "evidence": [
+      "Results/Revision-Experiments/processed/exp1-formal.csv",
+      "artifact/measurements/revision/exp1-formal",
+      "scripts/revision_experiments/run_exp1.py"
+    ],
+    "commands": [
+      "python3 scripts/revision_experiments/analyze_exp1.py --input Results/Revision-Experiments/processed/exp1-formal.csv --out-dir /tmp/relace-exp1"
+    ],
+    "notes": "Historical instrumented runs are supplied. Runner uses 950 searches + 50 inserts + 0 deletes and its recorded worker count; latest paper describes 24 workers/default workload. Do not equate these without validating configurations and numbers."
+  },
+  {
+    "label": "fig:offered-vs-achieved",
+    "aliases": [],
+    "number": "A8",
+    "kind": "figure",
+    "section": "appendix",
+    "source": "artifact/paper/items/fig_offered-vs-achieved.tex",
+    "figures": [
+      "artifact/paper/figures/paper_figA_offered_vs_achieved.pdf",
+      "artifact/paper/figures/paper_figB_achieved_ops.pdf",
+      "artifact/paper/figures/paper_figB_p99_latency.pdf"
+    ],
+    "status": "processed_data",
+    "evidence": [
+      "Results/Revision-Experiments/processed/offered-load-formal.csv",
+      "Results/Revision-Experiments/processed/exp4-minimal-supplement-formal.csv",
+      "Results/Revision-Experiments/processed/exp3-formal.csv",
+      "scripts/revision_experiments/plot_two_figures_embedded.py",
+      "artifact/measurements/revision/offered-load-formal"
+    ],
+    "commands": [
+      "python3 scripts/revision_experiments/analyze_offered_load_sweep.py --input Results/Revision-Experiments/processed/offered-load-formal.csv --out-dir /tmp/relace-offered",
+      "python3 scripts/revision_experiments/plot_two_figures_embedded.py"
+    ],
+    "notes": "32-worker offered-load sweep and 16/32/48-worker scaling; 30 minutes, seed 42. The paper-style renderer embeds rounded values; use processed CSV and run records for analysis."
+  }
+]

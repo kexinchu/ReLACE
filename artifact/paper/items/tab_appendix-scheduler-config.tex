@@ -1,0 +1,32 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\caption{Adjustable admission parameters and fixed maintenance settings. $H_{\max}$ shows the LAION-10M value.}
+\label{tab:appendix-scheduler-config}
+\begin{tabular}{llll}
+\toprule
+Component & Parameter & Value & Role \\
+\midrule
+Adjustable & Epoch & 4\,s & Admission interval \\
+Adjustable & $H_{\max}$ & 0.9684 & Median of $H_t$ over the first 15 epochs, set per dataset \\
+Adjustable & $L_0$ & Per-dataset search P95 & P95 of the first 15 epochs, admission held at zero \\
+Adjustable & $\alpha$ & 1.02 & Sets $L_{\min}=\alpha L_0$ \\
+Adjustable & $\beta$ & 1.10 & Sets $L_{\max}=\beta L_0$ \\
+Repair & Candidate pool capacity & 1{,}000 queries & Keeps the highest-priority candidates \\
+Repair & Repair allowance & 100 targets / epoch & Fixed admission; adjustable admission steps by 25 within $[0,100]$ \\
+Repair & Repair threads & 4 & Bounds concurrent repair work \\
+Repair & Per-batch deadline & 100\,ms & Bounds the wall-clock time of each repair batch \\
+Repair & Repair $\mathit{efSearch}$ & 2000 & Search breadth for local repair \\
+Repair & Repair neighborhood $K_r$ & 100 neighbors & Builds the grouped repair graph \\
+Repair & Repair-area capacity $B_r$ & 48 repair edges / node & Limits the per-node repair area \\
+Scoring & Scoring threads & 2 & Bounds concurrent scoring work \\
+Scoring & Prediction batch size & 64 & Batches recall inference \\
+Scoring & Feature queue cap & 10{,}000 & Bounds queued trace features \\
+Cleanup & Sampled node-ID ranges & 4 & Each range contains 1,024 consecutive IDs \\
+Cleanup & Removal fraction & 2--30\% of unused edges & Adapts to the net growth of repair edges \\
+\bottomrule
+\end{tabular}
+\vspace{-0.8em}
+\end{table*}

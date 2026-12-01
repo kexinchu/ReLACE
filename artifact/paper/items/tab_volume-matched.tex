@@ -1,0 +1,25 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table}[t]
+\centering
+\caption{Selection policies over five hours with 0.45M repair targets, repaired as 60K every 40 minutes on T2I-10M and 7.5K every five minutes on LAION-10M and WebVid-8M. Escape hardness is the ranking of NGFix~\cite{hua2025dynamically}.}
+\label{tab:volume-matched}
+\footnotesize
+\setlength{\tabcolsep}{2pt}
+\begin{tabular}{@{}llccc@{}}
+\toprule
+Dataset & Selection & $R_{\mathrm{ref}}$ & CPU & P99 \\
+\midrule
+\multirow{2}{*}{T2I-10M}
+ & Escape hardness & $0.9518\pm0.0021$ & $0.064\pm0.005$ & $12.40\pm0.48$ \\
+ & Repair priority & $0.9610\pm0.0015$ & $0.052\pm0.017$ & $12.63\pm0.27$ \\
+\midrule
+\multirow{2}{*}{LAION-10M}
+ & Escape hardness & $0.9318\pm0.0009$ & $0.118\pm0.008$ & $17.41\pm0.39$ \\
+ & Repair priority & $0.9356\pm0.0042$ & $0.096\pm0.011$ & $17.60\pm0.54$ \\
+\midrule
+\multirow{2}{*}{WebVid-8M}
+ & Escape hardness & $0.9520\pm0.0013$ & $0.105\pm0.041$ & $21.20\pm0.27$ \\
+ & Repair priority & $0.9565\pm0.0007$ & $0.088\pm0.018$ & $21.55\pm0.83$ \\
+\bottomrule
+\end{tabular}
+\end{table}

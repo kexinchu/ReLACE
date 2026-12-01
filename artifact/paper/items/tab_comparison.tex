@@ -1,0 +1,21 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table}[t]
+\centering
+\caption{Comparison of ANNS methods for dynamic OOD search.}
+\label{tab:comparison}
+\footnotesize
+\setlength{\tabcolsep}{1.5pt}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Method} & \makecell{\textbf{OOD}\\\textbf{Aware}} & \makecell{\textbf{Online}\\\textbf{Updates}} & \makecell{\textbf{Structure}\\\textbf{Repair}} & \makecell{\textbf{Continuous}\\\textbf{Repair}} & \makecell{\textbf{Cost}\\\textbf{Aware}} \\
+\midrule
+HNSW/FAISS-IVF~\cite{malkov2018efficient,douze2025faisslibrary} & \ding{55} & \ding{51} & \ding{55} & \ding{55} & \ding{55} \\
+FreshDiskANN/SPFresh~\cite{singh2021freshdiskann,xu2023spfresh} & \ding{55} & \ding{51} & \ding{55} & \ding{55} & \ding{55} \\
+OOD-DiskANN~\cite{jaiswal2022ooddiskann} & \ding{51} & \ding{51} & \ding{55} & \ding{55} & \ding{55} \\
+RoarGraph/CDMG~\cite{chen2024roargraph,yue2026cdmg} & \ding{51} & \ding{55} & \ding{55} & \ding{55} & \ding{55} \\
+NGFix~\cite{hua2025dynamically} & \ding{51} & \ding{51} & \ding{51} & \ding{55} & \ding{55} \\
+Quake~\cite{mohoney2025quake} & \ding{55} & \ding{51} & \ding{51} & \ding{51} & \ding{55} \\
+\textbf{\systemname} & \ding{51} & \ding{51} & \ding{51} & \ding{51} & \ding{51} \\
+\bottomrule
+\end{tabular}
+\end{table}

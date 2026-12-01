@@ -1,0 +1,22 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{figure}[t]
+  \centering
+  \begin{subfigure}[t]{0.80\linewidth}
+      \centering
+      \includegraphics[width=\linewidth]{figures/paper_figA_offered_vs_achieved.pdf}
+      \caption{Offered vs.\ achieved}
+  \end{subfigure}\\[0.2em]
+  \begin{subfigure}[t]{0.4\linewidth}
+      \centering
+      \includegraphics[width=\linewidth]{figures/paper_figB_achieved_ops.pdf}
+      \caption{Achieved vs.\ workers}
+  \end{subfigure}
+  \begin{subfigure}[t]{0.4\linewidth}
+      \centering
+      \includegraphics[width=\linewidth]{figures/paper_figB_p99_latency.pdf}
+      \caption{P99 vs.\ workers}
+  \end{subfigure}
+  \caption{LAION-10M throughput: offered-load sweep with 32 workers (a), and worker scaling at 2{,}000 offered ops/s (b,c).}
+  \label{fig:offered-vs-achieved}
+\Description{The first plot compares offered and achieved throughput; two further plots show throughput and P99 as worker count changes.}
+\end{figure}

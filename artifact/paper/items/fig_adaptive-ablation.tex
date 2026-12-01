@@ -1,0 +1,13 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{figure}[t]
+    \centering
+    \subfloat[Recall]{
+        \includegraphics[width=0.49\linewidth]{figures/adaptive_laion10m_recall.pdf}
+    }
+    \hfill\subfloat[Average latency]{
+        \includegraphics[width=0.49\linewidth]{figures/adaptive_laion10m_latency.pdf}
+    }
+    \caption{Repair and cleanup ablation on LAION-10M.}
+    \label{fig:adaptive-ablation}
+\Description{Recall and average latency traces compare repair and cleanup configurations on LAION. \systemname\ uses adjustable admission; the other configurations use fixed admission.}
+\end{figure}

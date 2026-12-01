@@ -1,0 +1,26 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table}[t]
+\centering
+\caption{Admission modes and repair-allowance multiples on LAION-10M over five hours. Batched admission takes the accumulated allowance every 40 minutes. $5\times$ and $20\times$ rows are single runs and lift the cap of $B_r$ repair edges per node; target counts without intervals are identical across seeds.}
+\label{tab:cpu-ablation}
+\label{tab:repair-volume}
+\scriptsize
+\setlength{\tabcolsep}{2pt}
+\resizebox{\columnwidth}{!}{
+\begin{tabular}{@{}llrrrrr@{}}
+\toprule
+Scale & Mode & Targets & $R_{\mathrm{ref}}$ & CPU & P99 & Degree \\
+\midrule
+\multirow{2}{*}{$1\times$}
+ & Fixed & 0.450M & 0.9471$\pm$0.0010 & 0.152$\pm$0.010 & 25.72$\pm$0.91 & 60 \\
+ & Batched & 0.420M$\pm$0.030 & 0.9382$\pm$0.0015 & 0.149$\pm$0.010 & 23.85$\pm$1.08 & 60 \\
+\midrule
+\multirow{2}{*}{$5\times$}
+ & Fixed & 2.25M & 0.9560 & 0.71 & 29.5 & 78 \\
+ & Batched & 2.10M & 0.9475 & 0.69 & 31.2 & 75 \\
+\multirow{2}{*}{$20\times$}
+ & Fixed & 9.00M & 0.9630 & 2.48 & 42.5 & 118 \\
+ & Batched & 8.40M & 0.9535 & 2.41 & 48.2 & 112 \\
+\bottomrule
+\end{tabular}}
+\end{table}

@@ -1,0 +1,22 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table*}[t]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{Five-hour retrieval quality and maintenance cost under updates. Entries other than \systemname\ are single runs. The rebuild refreshes OOD augmentation every 120 minutes. NGFix (CPU-matched) approximately matches \systemname's maintenance CPU; NGFix (best recall) is the highest-recall setting of its configuration sweep.}
+\label{tab:update-baselines}
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+ & \multicolumn{3}{c}{T2I-10M} & \multicolumn{3}{c}{LAION-10M} & \multicolumn{3}{c}{WebVid-8M} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+System & $R_{\mathrm{ref}}$ & CPU & P99 & $R_{\mathrm{ref}}$ & CPU & P99 & $R_{\mathrm{ref}}$ & CPU & P99 \\
+\midrule
+\systemname & 0.9787$\pm$0.0010 & 0.138$\pm$0.007 & 14.21$\pm$0.86 & 0.9471$\pm$0.0010 & 0.152$\pm$0.010 & 25.72$\pm$0.91 & 0.9704$\pm$0.0015 & 0.192$\pm$0.015 & 18.81$\pm$1.01 \\
+FreshDiskANN & 0.872 & 0.04 & 10.5 & 0.841 & 0.05 & 16.2 & 0.903 & 0.04 & 14.8 \\
+SPFresh & 0.931 & 0.22 & 12.8 & 0.902 & 0.41 & 19.4 & 0.941 & 0.28 & 16.5 \\
+OOD rebuild, 120 min & 0.941 & 11.4 & 15.2 & 0.931 & 17.0 & 21.4 & 0.952 & 14.9 & 18.6 \\
+NGFix (CPU-matched) & 0.9143 & 0.145 & 10.35 & 0.9198 & 0.160 & 15.52 & 0.9435 & 0.198 & 27.03 \\
+NGFix (best recall) & 0.9191 & 0.686 & 11.26 & 0.9264 & 14.144 & 16.92 & 0.9463 & 12.825 & 28.72 \\
+\bottomrule
+\end{tabular}
+\end{table*}

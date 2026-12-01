@@ -1,0 +1,27 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{figure}[t]
+  \centering
+  \begin{subfigure}[t]{0.48\linewidth}
+      \centering
+      \includegraphics[width=\linewidth]{figures/adaptive_t2i10m_recall.pdf}
+      \caption{T2I-10M recall}
+  \end{subfigure}
+  \begin{subfigure}[t]{0.48\linewidth}
+      \centering
+      \includegraphics[width=\linewidth]{figures/adaptive_t2i10m_latency.pdf}
+      \caption{T2I-10M average latency}
+  \end{subfigure}\\[-0.4em]
+  \begin{subfigure}[t]{0.48\linewidth}
+      \centering
+      \includegraphics[width=\linewidth]{figures/adaptive_webvid8m_recall.pdf}
+      \caption{WebVid-8M recall}
+  \end{subfigure}
+  \begin{subfigure}[t]{0.48\linewidth}
+      \centering
+      \includegraphics[width=\linewidth]{figures/adaptive_webvid8m_latency.pdf}
+      \caption{WebVid-8M average latency}
+  \end{subfigure}
+  \caption{Repair and cleanup ablation on T2I-10M and WebVid-8M. \systemname\ uses adjustable admission; the other configurations use fixed admission.}
+  \label{fig:appendix-adaptive-ablation}
+\Description{Four panels compare recall and average latency for repair and cleanup configurations on T2I-10M and WebVid-8M.}
+\end{figure}

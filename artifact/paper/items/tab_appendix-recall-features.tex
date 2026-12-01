@@ -1,0 +1,35 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2pt}
+\caption{Features for recall estimation and repair priority. Role: input to the recall model (M) or factor of repair priority (P). $ninsert$ counts result-set updates, not corpus insertions.}
+\label{tab:appendix-recall-features}
+\begin{tabular}{@{}lllc@{}}
+\toprule
+\textbf{Category} & \textbf{Feature} & \textbf{Description} & \textbf{Role} \\
+\midrule
+Search effort
+& $nef$ & $\mathit{efSearch}$ of the search & M \\
+& $nstep$ & Search steps & M \\
+& $ninsert$ & Updates to the result set & M \\
+& $ndis$ & Distance computations & M \\
+\midrule
+Distances
+& $d_{near}$ & Distance of returned nearest neighbor & M \\
+& $d_{far}$ & Distance of returned farthest neighbor & M \\
+& $d_{avg}$ & Average returned-neighbor distance & M \\
+& $d_{var}$ & Variance of returned-neighbor distances & M \\
+& $dp_{kth}$ & Quartiles of returned-neighbor distances & M \\
+\midrule
+Convergence
+& $d_k$ & Change in $k$-th distance near the end of search & M \\
+\midrule
+Connectivity
+& $\mathrm{Frag}$ & Disconnected-pair fraction of returned results & M, P \\
+\midrule
+Workload
+& $\omega$ & Weight from recent return frequencies and trends & P \\
+\bottomrule
+\end{tabular}
+\end{table}

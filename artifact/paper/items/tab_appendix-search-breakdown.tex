@@ -1,0 +1,23 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table}[t]
+\centering
+\caption{Work for searches whose latency is at or above the per-minute P95. \systemname\ and NGFix (best recall) are measured at matched expansion counts of 1,200 on LAION-10M and 920 on T2I-10M.}
+\label{tab:appendix-search-breakdown}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{LAION-10M} & \multicolumn{2}{c}{T2I-10M} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+ & \systemname & NGFix & \systemname & NGFix \\
+\midrule
+Expanded nodes & 1{,}200 & 1{,}200 & 920 & 920 \\
+Visited out-degree & $60\pm2.5$ & 39 & 58 & 32 \\
+Distance computations & $27{,}000\pm1{,}100$ & 17{,}550 & 20{,}000 & 11{,}040 \\
+Lock (ms) & 0.33 & 0.33 & 0.25 & 0.25 \\
+Distance computation (ms) & 5.37 & 3.49 & 4.12 & 2.27 \\
+Neighbor-list scan (ms) & $14.09\pm0.42$ & 9.16 & 11.40 & 6.29 \\
+Visited-set checks (ms) & 2.49 & 2.49 & 2.45 & 2.45 \\
+\bottomrule
+\end{tabular}
+\end{table}

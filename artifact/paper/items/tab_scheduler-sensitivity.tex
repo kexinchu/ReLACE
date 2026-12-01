@@ -1,0 +1,25 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{table}[t]
+\centering
+\caption{LAION-10M sensitivity of adjustable admission. The two reference rows are three-seed means; the other rows are single runs. Rule 2 is the share of epochs that match rule 2, and Admission is the mean allowance per epoch.}
+\label{tab:scheduler-sensitivity}
+\scriptsize
+\setlength{\tabcolsep}{2pt}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Setting & Rule 2 & Admission & $R_{\mathrm{ref}}$ & CPU & P99 \\
+\midrule
+Fixed admission & --- & --- & 0.9471 & 0.152 & 25.72 \\
+Adjustable, default & 44.5\% & 79 & 0.9434 & 0.114 & 22.62 \\
+\midrule
+$\alpha=1.00$ & 38\% & 71 & 0.9455 & 0.141 & 23.4 \\
+$\alpha=1.05$ & 49\% & 84 & 0.9478 & 0.161 & 24.1 \\
+$\beta=1.05$ & 36\% & 68 & 0.9448 & 0.136 & 22.9 \\
+$\beta=1.20$ & 51\% & 86 & 0.9480 & 0.164 & 24.4 \\
+Epoch 2\,s & 46\% & 81 & 0.9510 & 0.298 & 25.6 \\
+Epoch 8\,s & 43\% & 77 & 0.9418 & 0.081 & 23.2 \\
+2 threads & 41\% & 74 & 0.9464 & 0.098 & 24.8 \\
+8 threads & 47\% & 82 & 0.9476 & 0.241 & 23.1 \\
+\bottomrule
+\end{tabular}
+\end{table}

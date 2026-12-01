@@ -1,0 +1,2 @@
+dataset,method,config_id,seed,run_hours,mean_recall_at_10,avg_latency_ms,p95_latency_ms,p99_latency_ms,p999_latency_ms,goodput_qps,maintenance_budget_core_s_per_s,rebuild_interval,throttle_level,repair_batch_or_budget,notes
+WebVid-8M,NGFix,n_high,42,0.5001,0.962492,12.389586,18.590389,22.464915,36.366838,999.997781,2.749290,10,threads-16,q1000000-ef1200,ngfix_online_rebuild_v2;foreground_threads=24;search_qps=1000;insert_qps=0;delete_qps=0;gt_source=precomputed;gt_row_dim=100;recall_k=10;maintenance_timer=thread_cpu;repair_workers=16;repair_queries=1000000;repair_efC=1200

@@ -1,0 +1,35 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.72\linewidth]{figures/end2end_t2i10m_legend.pdf}\\[0.3em]
+\subfloat[T2I-10M Recall]{
+        \includegraphics[width=0.32\linewidth]{figures/end2end_t2i10m_recall.pdf}
+    }\hfill
+\subfloat[T2I-10M Average latency]{
+        \includegraphics[width=0.32\linewidth]{figures/end2end_t2i10m_latency.pdf}
+    }\hfill
+\subfloat[T2I-10M P99 latency]{
+        \includegraphics[width=0.32\linewidth]{figures/end2end_t2i10m_latency_p99.pdf}
+    }\\[0.5em]
+\subfloat[LAION-10M Recall]{
+        \includegraphics[width=0.32\linewidth]{figures/end2end_laion10m_recall.pdf}
+    }\hfill
+\subfloat[LAION-10M Average latency]{
+        \includegraphics[width=0.32\linewidth]{figures/end2end_laion10m_latency.pdf}
+    }\hfill
+\subfloat[LAION-10M P99 latency]{
+        \includegraphics[width=0.32\linewidth]{figures/end2end_laion10m_latency_p99.pdf}
+    }\\[0.5em]
+\subfloat[WebVid-8M Recall]{
+        \includegraphics[width=0.32\linewidth]{figures/end2end_webvid_recall.pdf}
+    }\hfill
+\subfloat[WebVid-8M Average latency]{
+        \includegraphics[width=0.32\linewidth]{figures/end2end_webvid_latency.pdf}
+    }\hfill
+\subfloat[WebVid-8M P99 latency]{
+        \includegraphics[width=0.32\linewidth]{figures/end2end_webvid_latency_p99.pdf}
+    }
+\caption{Five-hour service under updates, including maintenance. Recall is measured against the current corpus at each checkpoint; latency covers foreground searches in each 10-minute window.}
+\label{fig:end2end-evaluation}
+\Description{Nine panels plot checkpoint recall, average latency, and P99 over five hours for three datasets. The NGFix curve includes periodic repair every 120 minutes.}
+\end{figure*}

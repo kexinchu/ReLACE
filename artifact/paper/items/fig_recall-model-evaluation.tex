@@ -1,0 +1,17 @@
+% Extracted manuscript display; not an independent measurement record.
+\begin{figure}
+    \centering
+    \includegraphics[width=0.9\linewidth]{figures/repair_90recall_avg_latency_legend.pdf}\\[-0.15em]
+    \subfloat[T2I-10M]{
+        \includegraphics[width=0.32\linewidth]{figures/text2image10m_repair_90recall_avg_latency_ms.pdf}
+    }
+    \hfill\subfloat[LAION-10M]{
+        \includegraphics[width=0.32\linewidth]{figures/laion10m_repair_90recall_avg_latency_ms.pdf}
+    }
+    \hfill\subfloat[WebVid-8M]{
+        \includegraphics[width=0.32\linewidth]{figures/webvid8m_repair_90recall_avg_latency_ms.pdf}
+    }
+    \caption{Average search latency at recall 90\% after repairing the targets chosen by each policy, versus accumulated repair targets.}
+    \label{fig:recall-model-evaluation}
+\Description{Three plots compare search latency at ninety percent recall after repairs selected by random, single-feature, or combined exact-priority policies.}
+\end{figure}
