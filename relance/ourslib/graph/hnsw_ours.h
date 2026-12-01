@@ -18,6 +18,7 @@
 #include <iomanip>
 #include <array>
 #include <xmmintrin.h>
+#include <x86intrin.h>
 #include "node.h"
 #include "../utils/search_list.h"
 #include "../utils/visited_list.h"
@@ -33,6 +34,17 @@ static const size_t MAX_Nq = 300;
 static const size_t MAX_S = 300;
 
 namespace ours {
+
+struct ForegroundProfileSlot {
+    bool active = false;
+    uint64_t lock_ns = 0;
+    uint64_t dist_cycles = 0;
+};
+
+inline ForegroundProfileSlot& foregroundProfileSlot() {
+    static thread_local ForegroundProfileSlot slot;
+    return slot;
+}
 
 enum Metric{
     L2_float = 1,
@@ -274,7 +286,12 @@ public:
     size_t dim;
     size_t entry_point = 0;
     size_t max_elements;
+    // `n` is the exclusive allocated-ID high watermark.  It must never shrink:
+    // inserted IDs are monotonic and graph/search bounds use this value.
+    // `live_count` tracks non-reclaimed vertices for reporting and capacity
+    // accounting independently of the ID namespace.
     std::atomic<size_t> n = 0;
+    std::atomic<size_t> live_count = 0;
     std::shared_ptr<ngfixlib::VisitedListPool> visited_list_pool_{nullptr};
     
     // SSD storage (optional, if enabled)
@@ -304,6 +321,7 @@ public:
     std::unordered_map<id_t, std::chrono::steady_clock::time_point> node_access_times;  // Track last access time for all nodes
     std::thread lazy_delete_thread;
     std::atomic<bool> should_stop_lazy_delete{false};
+    std::atomic<bool> drain_lazy_delete_on_stop{false};
     std::atomic<bool> lazy_delete_enabled{false};
     std::atomic<bool> disable_delete_repair{false};      // ablation: skip NGFixOptimized in RealDeleteNode
     std::atomic<bool> disable_insert_ngfix_salvage{false}; // ablation: skip evicted-edge salvage into ngfix during insert
@@ -322,8 +340,10 @@ public:
     // Epoch tracking for pending delete mechanism
     std::atomic<size_t> current_epoch{0};
     std::atomic<bool> pending_delete_enabled{false};
+    std::atomic<bool> drain_pending_delete_on_stop{false};
     std::atomic<size_t> epoch_duration_ms{1000};  // Default 1 second per epoch
     std::atomic<size_t> page_num{10};  // Number of pages to select per epoch
+    std::atomic<uint64_t> pending_delete_seed{42};
     size_t nodes_per_page;  // Number of nodes per page (calculated from page size)
 
     // Edge statistics counters (reset per minute by caller)
@@ -331,6 +351,15 @@ public:
     std::atomic<size_t> pending_delete_edges_checked{0};
     std::atomic<size_t> pending_delete_nodes_processed{0};
     std::atomic<uint64_t> maintenance_busy_ns{0};
+    // Log2 histogram of node-lock acquisition latency in nanoseconds. Atomic
+    // buckets avoid introducing a measurement mutex into the search path.
+    std::array<std::atomic<uint64_t>, 64> node_lock_wait_hist{};
+    std::atomic<uint64_t> node_lock_wait_samples{0};
+    std::array<std::atomic<uint64_t>, 64> lifetime_node_lock_wait_hist{};
+    std::atomic<size_t> max_lazy_delete_backlog{0};
+    std::atomic<size_t> retired_object_backlog{0};
+    std::atomic<size_t> max_retired_object_backlog{0};
+    std::atomic<size_t> max_pending_node_backlog{0};
 
     // Adaptive deletion rate: fed by caller based on net_edge_change per minute
     std::atomic<int64_t> recent_net_edge_change{0};
@@ -532,6 +561,7 @@ public:
                 Graph[i].LoadIndex(input);
             }
         }
+        live_count.store(n.load(std::memory_order_relaxed), std::memory_order_relaxed);
     }
 
     ~HNSW_Ours() {
@@ -557,7 +587,9 @@ public:
         }
         
         auto new_vecdata = new char[size_per_element*new_max_elements];
-        memcpy(new_vecdata, vecdata, size_per_element*max_elements);        
+        memcpy(new_vecdata, vecdata, size_per_element*max_elements);
+        memset(new_vecdata + size_per_element*max_elements, 0,
+               size_per_element*(new_max_elements - max_elements));
         delete []vecdata;
         vecdata = new_vecdata;
 
@@ -625,6 +657,7 @@ public:
     }
 
     void SetData(id_t u, T* data) {
+        __atomic_store_n(vecdata + u*size_per_element, static_cast<char>(false), __ATOMIC_RELEASE);
         if(use_ssd_storage_ && ssd_storage_) {
             ssd_storage_->SetVectorData(u, data);
         } else {
@@ -850,9 +883,16 @@ public:
         if(current_n != 0) {
             search_results = HNSWBottomLayerInsertion(data, id, efC);
         }
-        // FIXED: Use atomic fetch_add to prevent race condition with RealDeleteNode
-        // RealDeleteNode uses n.fetch_sub(1), so we must use atomic operation here too
-        size_t new_n = n.fetch_add(1) + 1;
+        // IDs are allocated monotonically, so n is an ID high watermark rather
+        // than a live-node count.  Physical reclamation must not decrement it.
+        const size_t required_upper_bound = static_cast<size_t>(id) + 1;
+        size_t observed_upper_bound = n.load(std::memory_order_relaxed);
+        while(observed_upper_bound < required_upper_bound &&
+              !n.compare_exchange_weak(observed_upper_bound, required_upper_bound,
+                                       std::memory_order_release,
+                                       std::memory_order_relaxed)) {}
+        size_t new_n = std::max(observed_upper_bound, required_upper_bound);
+        live_count.fetch_add(1, std::memory_order_relaxed);
         if(new_n % 100000 == 0) {
             SetEntryPoint();
         }
@@ -860,10 +900,29 @@ public:
     }
 
     void set_deleted(id_t id) {
-        (vecdata + id*size_per_element)[0] = true;
+        __atomic_store_n(vecdata + id*size_per_element, static_cast<char>(true), __ATOMIC_RELEASE);
     }
     inline bool is_deleted(id_t id) {
-        return (vecdata + id*size_per_element)[0];
+        return __atomic_load_n(vecdata + id*size_per_element, __ATOMIC_ACQUIRE) != 0;
+    }
+
+    // Establish the search-return linearization point with respect to deletion.
+    // Keep more than k candidates until this point so a concurrently deleted
+    // top-k item can be replaced by the next live candidate.
+    template<typename SearchQueue>
+    std::vector<std::pair<float, id_t>> finalize_search_results(
+            SearchQueue* queue, size_t k, size_t candidate_count) {
+        auto candidates = queue->get_result(candidate_count);
+        std::vector<std::pair<float, id_t>> results;
+        results.reserve(std::min(k, candidates.size()));
+        std::shared_lock<std::shared_mutex> lock(delete_lock);
+        for(const auto& candidate : candidates) {
+            if(candidate.second < max_elements && !is_deleted(candidate.second)) {
+                results.push_back(candidate);
+                if(results.size() == k) break;
+            }
+        }
+        return results;
     }
 
     // Pending delete nodes operations (similar to set_deleted/is_deleted)
@@ -881,6 +940,10 @@ public:
         // Also update the set for tracking (with lock)
         std::unique_lock<std::shared_mutex> lock(pending_delete_lock);
         pending_delete_nodes.insert(node_id);
+        size_t backlog = pending_delete_nodes.size();
+        size_t observed = max_pending_node_backlog.load(std::memory_order_relaxed);
+        while(backlog > observed && !max_pending_node_backlog.compare_exchange_weak(
+                observed, backlog, std::memory_order_relaxed)) {}
     }
     
     // Batch set pending nodes - lock-free
@@ -897,6 +960,10 @@ public:
         // Also update the set for tracking (with lock)
         std::unique_lock<std::shared_mutex> lock(pending_delete_lock);
         pending_delete_nodes.insert(node_ids.begin(), node_ids.end());
+        size_t backlog = pending_delete_nodes.size();
+        size_t observed = max_pending_node_backlog.load(std::memory_order_relaxed);
+        while(backlog > observed && !max_pending_node_backlog.compare_exchange_weak(
+                observed, backlog, std::memory_order_relaxed)) {}
     }
     
     // Lock-free read - no locks needed!
@@ -997,14 +1064,21 @@ public:
         
         // Mark as deleted first
         {
+            // The marker transition and bookkeeping are one atomic deletion
+            // event relative to final result validation.
             std::unique_lock<std::shared_mutex> lock(delete_lock);
             delete_ids.insert(id);
+            set_deleted(id);
         }
-        set_deleted(id);
+        size_t retired = retired_object_backlog.fetch_add(1, std::memory_order_relaxed) + 1;
+        size_t retired_max = max_retired_object_backlog.load(std::memory_order_relaxed);
+        while(retired > retired_max && !max_retired_object_backlog.compare_exchange_weak(
+                retired_max, retired, std::memory_order_relaxed)) {}
+        live_count.fetch_sub(1, std::memory_order_relaxed);
 
-        // Flag-only mode: just mark + decrement n, no edge cleanup (like NGFix)
+        // Flag-only mode: retain the tombstone and its adjacency during the
+        // timed window (like the native/NGFix baseline).
         if (use_flag_only_delete.load()) {
-            n.fetch_sub(1);
             return;
         }
 
@@ -1021,6 +1095,10 @@ public:
             info.last_access_time = access_time;
             info.delete_time = now;
             lazy_delete_heap.push(info);
+            size_t backlog = lazy_delete_heap.size();
+            size_t observed = max_lazy_delete_backlog.load(std::memory_order_relaxed);
+            while(backlog > observed && !max_lazy_delete_backlog.compare_exchange_weak(
+                    observed, backlog, std::memory_order_relaxed)) {}
         }
     }
     
@@ -1124,8 +1202,7 @@ public:
             node_access_times.erase(id);
         }
 
-        // Decrease n (real deletion)
-        n.fetch_sub(1);
+        retired_object_backlog.fetch_sub(1, std::memory_order_relaxed);
     }
     
     // Clean up edges pointing to deleted nodes (called during search)
@@ -1176,6 +1253,47 @@ public:
         } catch(...) {
             // Skip if error
         }
+    }
+
+    // Deterministic post-run reclamation sweep.  The online cleanup path uses
+    // try_lock and may deliberately leave cold incoming edges for a later
+    // visit.  A correctness checkpoint cannot accept those residual dangling
+    // references, so StopLazyDelete(true) performs this blocking sweep after
+    // the offered-load window has ended.
+    size_t PurgeAllDeletedAdjacency() {
+        if(live_count.load(std::memory_order_relaxed) == n.load(std::memory_order_relaxed))
+            return 0;
+        size_t removed = 0;
+        const size_t upper = std::min(n.load(std::memory_order_acquire), max_elements);
+        for(size_t node_id = 0; node_id < upper; ++node_id) {
+            if(is_deleted(static_cast<id_t>(node_id))) continue;
+            std::unique_lock<std::shared_mutex> lock(node_locks[node_id]);
+            auto [outs, sz, st] = getNeighbors(static_cast<id_t>(node_id));
+            uint8_t ngfix_size = GET_NGFIX_SZ((uint8_t*)outs);
+            uint8_t ngfix_capacity = GET_NGFIX_CAPACITY((uint8_t*)outs);
+            uint8_t base_size = sz >= ngfix_size ? sz - ngfix_size : 0;
+            bool stale = false;
+            std::vector<id_t> live_ngfix;
+            std::vector<std::pair<float, id_t>> live_base;
+            live_ngfix.reserve(ngfix_size);
+            live_base.reserve(base_size);
+            for(int j = ngfix_capacity - ngfix_size; j < ngfix_capacity; ++j) {
+                id_t neighbor = outs[j + 1];
+                if(neighbor < upper && !is_deleted(neighbor)) live_ngfix.push_back(neighbor);
+                else { stale = true; ++removed; }
+            }
+            for(int j = ngfix_capacity; j < ngfix_capacity + base_size; ++j) {
+                id_t neighbor = outs[j + 1];
+                if(neighbor < upper && !is_deleted(neighbor)) live_base.push_back({0.0f, neighbor});
+                else { stale = true; ++removed; }
+            }
+            if(stale) {
+                Graph[node_id].replace_ngfix_neighbors(live_ngfix);
+                Graph[node_id].replace_base_graph_neighbors(live_base);
+            }
+        }
+        pending_delete_edges_removed.fetch_add(removed, std::memory_order_relaxed);
+        return removed;
     }
     
     // Update node access time (called during search) - Use thread-local buffer
@@ -1754,6 +1872,208 @@ public:
         }
     }
 
+    // Blocking NGFix used by the periodic NGFix rebuild. The foreground path
+    // keeps the try-lock variant above.
+    void NGFixBlocking(T* query, int* gt, size_t Nq = 100, size_t Kh = 100) {
+        fairness::BusyTimer maintenance_timer(maintenance_busy_ns);
+        if(Nq > MAX_Nq) {
+            throw std::runtime_error("Error: Nq >= MAX_Nq.");
+        }
+        auto H = CalculateHardness(gt, Nq, Kh, std::min(MAX_S, 2*Nq));
+        std::bitset<MAX_Nq> f[Nq];
+        for(int i = 0; i < (int)Nq; ++i){
+            for(int j = 0; j < (int)Nq; ++j){
+                f[i][j] = (H[i][j] <= Kh) ? 1 : 0;
+            }
+        }
+        auto new_edges = getDefectsFixingEdges(f, H, query, gt, Nq, Kh);
+        for(auto [u, vs] : new_edges) {
+            std::unique_lock<std::shared_mutex> lock(node_locks[u]);
+            for(auto [v, eh] : vs) {
+                Graph[u].add_ngfix_neighbors(v, eh, MEX);
+            }
+        }
+    }
+
+    void PartialRemoveEdges(float r) {
+        fairness::BusyTimer maintenance_timer(maintenance_busy_ns);
+        const size_t upper = n.load();
+        for(size_t i = 0; i < upper; ++i) {
+            std::unique_lock<std::shared_mutex> lock(node_locks[i]);
+            auto neighbors = Graph[i].neighbors;
+            std::vector<id_t> new_neighbors;
+            uint8_t ngfix_sz = GET_NGFIX_SZ((uint8_t*)neighbors);
+            uint8_t ngfix_capacity = GET_NGFIX_CAPACITY((uint8_t*)neighbors);
+            if(ngfix_sz == 0) {
+                continue;
+            }
+            int st = ngfix_capacity - ngfix_sz;
+            for(int j = st; j < std::max(1, (int)(ngfix_sz * (1.0 - r))) + st; ++j) {
+                new_neighbors.push_back(neighbors[j + 1]);
+            }
+            Graph[i].replace_ngfix_neighbors(new_neighbors);
+        }
+    }
+
+    std::vector<id_t> searchCloserPoints(T* query_data, size_t ef, size_t u, size_t& ndc) {
+        Search_QuadHeap q0(ef, visited_list_pool_);
+        auto q = &q0;
+        std::vector<id_t> res;
+        float dist_u_q = getQueryDist(u, query_data);
+        q->push(u, dist_u_q, is_deleted(u));
+        q->set_visited(u);
+        while (!q->is_empty()) {
+            std::pair<float, id_t> current_node_pair = q->get_next_id();
+            id_t current_node_id = current_node_pair.second;
+            float candidate_dist = -current_node_pair.first;
+            if (candidate_dist > q->get_dist_bound()) break;
+            if(current_node_id >= max_elements || current_node_id >= node_locks.size()) break;
+            std::shared_lock<std::shared_mutex> lock(node_locks[current_node_id]);
+            auto [outs, sz, st] = getNeighbors(current_node_id);
+            for (int i = st; i < st + sz; ++i) {
+                id_t candidate_id = outs[i];
+                if(candidate_id >= max_elements) continue;
+                if(i < st + sz - 1) q->prefetch_visited_list(outs[i + 1]);
+                if (!q->is_visited(candidate_id)) {
+                    q->set_visited(candidate_id);
+                    float dist = getQueryDist(candidate_id, query_data);
+                    if(dist < dist_u_q && !is_deleted(candidate_id)) res.push_back(candidate_id);
+                    q->push(candidate_id, dist, is_deleted(candidate_id));
+                    ndc += 1;
+                }
+            }
+        }
+        q->releaseVisitedList();
+        return res;
+    }
+
+    void RFix(T* query, int* gt, size_t Nq = 10, size_t efC = 1500) {
+        fairness::BusyTimer maintenance_timer(maintenance_busy_ns);
+        size_t ndc = 0;
+        auto result = searchKnn(query, 1, Nq, ndc);
+        if (result.empty()) return;
+        id_t ANN = result[0].second;
+        float d1 = result[0].first;
+        float d2 = getQueryDist(gt[Nq - 1], query);
+        if(d1 > d2) {
+            auto res = searchCloserPoints(query, efC, ANN, ndc);
+            id_t u = ANN;
+            std::vector<std::pair<float, id_t>> candidates;
+            for(auto i : res) candidates.push_back({getDist(u, i), i});
+            std::sort(candidates.begin(), candidates.end());
+            auto neighbors = getNeighborsByHeuristic(candidates, 6);
+            std::unique_lock<std::shared_mutex> lock(node_locks[u]);
+            for(auto [d, v] : neighbors) {
+                Graph[u].add_ngfix_neighbors(v, MAX_S + 1, MEX);
+            }
+        }
+    }
+
+    // NGFix periodic delete cleanup: same steps as HNSW_NGFix::DeleteAllFlagPointsByNGFix.
+    void DeleteAllFlagPointsByNGFix(size_t efC_delete = 500, size_t Threads = 32) {
+        std::unordered_set<id_t> ids;
+        {
+            std::unique_lock<std::shared_mutex> lock(delete_lock);
+            ids = delete_ids;
+            delete_ids.clear();
+        }
+        std::unordered_map<id_t, std::unordered_set<id_t>> deleted_node_neighbors;
+        for(auto deleted_id : ids) {
+            if(deleted_id >= n.load()) continue;
+            deleted_node_neighbors[deleted_id] = std::unordered_set<id_t>();
+            std::shared_lock<std::shared_mutex> lock(node_locks[deleted_id]);
+            auto [outs, sz, st] = getNeighbors(deleted_id);
+            for(int j = st; j < st + sz; ++j) {
+                id_t neighbor_id = outs[j];
+                if(neighbor_id < n.load() && ids.find(neighbor_id) == ids.end()) {
+                    deleted_node_neighbors[deleted_id].insert(neighbor_id);
+                }
+            }
+        }
+        const size_t upper = n.load();
+        #pragma omp parallel num_threads(Threads)
+        {
+          fairness::BusyTimer maintenance_timer(maintenance_busy_ns);
+          #pragma omp for schedule(dynamic)
+          for(size_t i = 0; i < upper; ++i) {
+            if(ids.find(i) != ids.end()) continue;
+            std::shared_lock<std::shared_mutex> lock_i(node_locks[i]);
+            auto [i_outs, i_sz, i_st] = getNeighbors(i);
+            for(int j = i_st; j < i_st + i_sz; ++j) {
+                id_t neighbor_id = i_outs[j];
+                if(neighbor_id < upper && ids.find(neighbor_id) != ids.end()) {
+                    #pragma omp critical
+                    {
+                        auto it = deleted_node_neighbors.find(neighbor_id);
+                        if(it != deleted_node_neighbors.end()) it->second.insert(i);
+                    }
+                }
+            }
+          }
+        }
+        #pragma omp parallel num_threads(Threads)
+        {
+          fairness::BusyTimer maintenance_timer(maintenance_busy_ns);
+          #pragma omp for schedule(dynamic)
+          for(size_t i = 0; i < upper; ++i) {
+            std::unique_lock<std::shared_mutex> lock_i(node_locks[i]);
+            if(ids.find(i) != ids.end()) {
+                Graph[i].delete_node();
+            } else {
+                auto [outs, sz, st] = getNeighbors(i);
+                uint8_t ngfix_sz = GET_NGFIX_SZ((uint8_t*)outs);
+                uint8_t ngfix_capacity = GET_NGFIX_CAPACITY((uint8_t*)outs);
+                uint8_t base_sz = sz - ngfix_sz;
+                std::vector<id_t> new_neighbors;
+                for(int j = ngfix_capacity - ngfix_sz; j < ngfix_capacity; ++j) {
+                    if(ids.find(outs[j + 1]) == ids.end()) new_neighbors.push_back(outs[j + 1]);
+                }
+                std::vector<std::pair<float, id_t>> new_neighbors2;
+                for(int j = ngfix_capacity; j < ngfix_capacity + base_sz; ++j) {
+                    if(ids.find(outs[j + 1]) == ids.end()) new_neighbors2.push_back({0, outs[j + 1]});
+                }
+                Graph[i].replace_ngfix_neighbors(new_neighbors);
+                Graph[i].replace_base_graph_neighbors(new_neighbors2);
+            }
+          }
+        }
+        std::vector<id_t> v_ids(ids.begin(), ids.end());
+        #pragma omp parallel for schedule(dynamic) num_threads(Threads)
+        for(size_t i = 0; i < v_ids.size(); ++i) {
+            id_t deleted_id = v_ids[i];
+            auto found = deleted_node_neighbors.find(deleted_id);
+            if(found == deleted_node_neighbors.end() || found->second.empty()) continue;
+            std::vector<std::pair<float, id_t>> neighbor_distances;
+            for(auto neighbor_id : found->second) {
+                if(neighbor_id < n.load() && !is_deleted(neighbor_id)) {
+                    neighbor_distances.push_back({getDist(deleted_id, neighbor_id), neighbor_id});
+                }
+            }
+            std::sort(neighbor_distances.begin(), neighbor_distances.end());
+            if(neighbor_distances.empty()) continue;
+            size_t max_gt_size = 80;
+            if(neighbor_distances.size() < 30) max_gt_size = std::min(neighbor_distances.size(), (size_t)50);
+            else if(neighbor_distances.size() < 50) max_gt_size = 60;
+            size_t gt_size = std::min(neighbor_distances.size(), max_gt_size);
+            std::vector<int> gt(gt_size);
+            for(size_t idx = 0; idx < gt_size; ++idx) gt[idx] = neighbor_distances[idx].second;
+            size_t Nq, Kh;
+            if(gt_size <= 10) { Nq = gt_size; Kh = gt_size; }
+            else if(gt_size <= 20) { Nq = std::min(gt_size, (size_t)15); Kh = Nq; }
+            else if(gt_size <= 40) { Nq = std::min(gt_size, (size_t)30); Kh = Nq; }
+            else { Nq = std::min(gt_size, (size_t)50); Kh = Nq; }
+            T* deleted_data = getData(deleted_id);
+            NGFixBlocking(deleted_data, gt.data(), Nq, Kh);
+            if(gt_size >= 10) {
+                size_t Nq2 = std::min(gt_size, (size_t)10);
+                NGFixBlocking(deleted_data, gt.data(), Nq2, Nq2);
+            }
+            if(gt_size >= 5) {
+                RFix(deleted_data, gt.data(), std::min(gt_size, (size_t)10), efC_delete);
+            }
+        }
+    }
+
     // Get incoming edges for a node (for deletion)
     std::vector<id_t> GetIncomingEdges(id_t node_id, size_t max_hops = 2) {
         std::vector<id_t> incoming;
@@ -1867,7 +2187,9 @@ public:
                 break;
             }
             
+            auto lock_wait_start = std::chrono::steady_clock::now();
             std::shared_lock <std::shared_mutex> lock(node_locks[current_node_id]);
+            RecordNodeLockWait(std::chrono::steady_clock::now() - lock_wait_start);
             auto [outs, sz, st] = getBaseGraphNeighbors(current_node_id);
 
             for (int i = st; i < st + sz; ++i) {
@@ -1968,7 +2290,9 @@ public:
                 is_pending = is_pending_node(current_node_id);
             }
 
+            auto lock_wait_start = std::chrono::steady_clock::now();
             std::shared_lock <std::shared_mutex> lock(node_locks[current_node_id]);
+            RecordNodeLockWait(std::chrono::steady_clock::now() - lock_wait_start);
             auto [outs, sz, st] = getNeighbors(current_node_id);
 
             // Early exit if no neighbors to process
@@ -2023,8 +2347,8 @@ public:
                 }
             }
         }
+        auto res = finalize_search_results(q, k, ef);
         q->releaseVisitedList();
-        auto res = q->get_result(k);
         return res;
     }
 
@@ -2059,7 +2383,7 @@ public:
             return std::make_tuple(std::vector<std::pair<float, id_t>>(), 0, empty_metrics);
         }
         
-        float dist = getQueryDist(entry_point, query_data);
+        float dist = profiledQueryDist(entry_point, query_data);
         q->push(entry_point, dist, is_deleted(entry_point));
         q->set_visited(entry_point);
         
@@ -2146,7 +2470,9 @@ public:
                 CleanupEdgesToDeletedNodes(current_node_id);
             }
 
+            auto lock_wait_start = std::chrono::steady_clock::now();
             std::shared_lock <std::shared_mutex> lock(node_locks[current_node_id]);
+            RecordNodeLockWait(std::chrono::steady_clock::now() - lock_wait_start);
             auto [outs, sz, st] = getNeighbors(current_node_id);
 
             // Early exit if no neighbors to process
@@ -2188,7 +2514,7 @@ public:
                 }
                 if (!q->is_visited(candidate_id)) {
                     q->set_visited(candidate_id);
-                    float dist = getQueryDist(candidate_id, query_data);
+                    float dist = profiledQueryDist(candidate_id, query_data);
                     q->push(candidate_id, dist, is_deleted(candidate_id));
 
                     if(is_pending) {
@@ -2205,7 +2531,7 @@ public:
             }
         }
         
-        auto res = q->get_result(k);
+        auto res = finalize_search_results(q, k, ef);
         
         metrics.nstep = hop;
         metrics.nexpand = hop;
@@ -2267,6 +2593,10 @@ public:
         return {epoch_duration_ms.load(), page_num.load()};
     }
 
+    void SetPendingDeleteSeed(uint64_t seed) {
+        pending_delete_seed.store(seed, std::memory_order_relaxed);
+    }
+
     // Read and reset edge statistics (call once per minute from stats thread)
     struct EdgeStats {
         size_t pending_edges_removed;
@@ -2311,6 +2641,7 @@ public:
         epoch_duration_ms.store(epoch_duration_ms_);
         page_num.store(page_num_);
         pending_delete_enabled.store(true);
+        drain_pending_delete_on_stop.store(false);
         should_stop_pending_delete.store(false);
         
         // Reset statistics
@@ -2330,6 +2661,7 @@ public:
             return;
         }
         
+        drain_pending_delete_on_stop.store(wait_for_cleanup);
         should_stop_pending_delete.store(true);
         
         if(wait_for_cleanup) {
@@ -2356,6 +2688,7 @@ public:
         }
         
         lazy_delete_enabled.store(true);
+        drain_lazy_delete_on_stop.store(false);
         should_stop_lazy_delete.store(false);
         
         lazy_delete_thread = std::thread([this]() {
@@ -2369,6 +2702,7 @@ public:
             return;
         }
         
+        drain_lazy_delete_on_stop.store(wait_for_cleanup);
         should_stop_lazy_delete.store(true);
         
         if(wait_for_cleanup) {
@@ -2376,6 +2710,9 @@ public:
             if(lazy_delete_thread.joinable()) {
                 lazy_delete_thread.join();
             }
+            size_t purged = PurgeAllDeletedAdjacency();
+            std::cout << "[LazyDelete] shutdown adjacency purge removed "
+                      << purged << " stale edges" << std::endl;
             lazy_delete_enabled.store(false);
         } else {
             lazy_delete_enabled.store(false);
@@ -2387,8 +2724,11 @@ public:
     
     // Background worker thread for lazy delete
     void LazyDeleteWorker() {
-        while(!should_stop_lazy_delete.load()) {
+        while(true) {
             auto cycle_start = std::chrono::steady_clock::now();
+            const bool stopping = should_stop_lazy_delete.load();
+            const bool draining = drain_lazy_delete_on_stop.load();
+            if(stopping && !draining) break;
             
             // Process nodes that haven't been accessed in the last 1 second
             auto cutoff_time = std::chrono::steady_clock::now() - std::chrono::seconds(1);
@@ -2400,7 +2740,7 @@ public:
                     const auto& top = lazy_delete_heap.top();
                     
                     // Check if node hasn't been accessed in last 1 second
-                    if(top.last_access_time < cutoff_time) {
+                    if((stopping && draining) || top.last_access_time < cutoff_time) {
                         nodes_to_delete.push_back(top.node_id);
                         lazy_delete_heap.pop();
                     } else {
@@ -2412,9 +2752,6 @@ public:
             
             // Perform real deletion for nodes that haven't been accessed
             for(id_t node_id : nodes_to_delete) {
-                if(should_stop_lazy_delete.load()) {
-                    break;
-                }
                 try {
                     fairness::BusyTimer maintenance_timer(maintenance_busy_ns);
                     RealDeleteNode(node_id);
@@ -2423,6 +2760,11 @@ public:
                     continue;
                 }
             }
+
+            // StopLazyDelete(true) sets the flag and joins this worker.  In
+            // that state the collection above ignores the grace cutoff and
+            // drains the entire heap before the worker exits.
+            if(stopping) break;
             
             // Sleep until next second
             auto cycle_end = std::chrono::steady_clock::now();
@@ -2458,7 +2800,8 @@ public:
             // Step 3: Wait for the epoch to allow queries to access nodes and record in-serve edges
             std::this_thread::sleep_for(std::chrono::milliseconds(epoch_ms));
             
-            if(should_stop_pending_delete.load()) {
+            const bool stopping = should_stop_pending_delete.load();
+            if(stopping && !drain_pending_delete_on_stop.load()) {
                 break;
             }
             
@@ -2475,8 +2818,9 @@ public:
             
             // Step 6: Clear pending_delete_nodes for next epoch
             clear_pending_node();
-            
+
             current_epoch.fetch_add(1);
+            if(stopping) break;
         }
     }
     
@@ -2492,8 +2836,14 @@ public:
         num_pages = std::min(num_pages, total_pages);
         
         // Randomly select pages
-        std::random_device rd;
-        std::mt19937 gen(rd());
+        const uint64_t epoch = current_epoch.load(std::memory_order_relaxed);
+        std::seed_seq page_seed{
+            static_cast<uint32_t>(pending_delete_seed.load(std::memory_order_relaxed)),
+            static_cast<uint32_t>(epoch),
+            static_cast<uint32_t>(epoch >> 32),
+            0x50414745u,
+        };
+        std::mt19937 gen(page_seed);
         std::uniform_int_distribution<size_t> page_dist(0, total_pages - 1);
         std::unordered_set<size_t> selected_pages;
         
@@ -2681,6 +3031,166 @@ public:
     double GetMaintenanceBusySeconds() const {
         return (double)maintenance_busy_ns.load(std::memory_order_relaxed) / 1e9;
     }
+
+    void ResetMaintenanceBusySeconds() {
+        maintenance_busy_ns.store(0, std::memory_order_relaxed);
+    }
+
+    void BeginForegroundSearchProfile() {
+        auto& slot = foregroundProfileSlot();
+        slot.active = true;
+        slot.lock_ns = 0;
+        slot.dist_cycles = 0;
+    }
+
+    ForegroundProfileSlot EndForegroundSearchProfile() {
+        auto& slot = foregroundProfileSlot();
+        ForegroundProfileSlot out = slot;
+        slot.active = false;
+        slot.lock_ns = 0;
+        slot.dist_cycles = 0;
+        return out;
+    }
+
+    // Strided sample of stored out-degrees. A full scan of the live graph is
+    // not on the search path; one sample per statistics interval is enough.
+    double SampleMeanOutDegree(size_t samples = 8192) {
+        size_t live_n = n.load();
+        if (live_n == 0 || samples == 0) return 0.0;
+        double sum = 0.0;
+        size_t got = 0;
+        size_t step = std::max<size_t>(1, live_n / samples);
+        for (size_t i = 0; i < live_n && got < samples; i += step) {
+            if (i >= Graph.size() || Graph[i].neighbors == nullptr) continue;
+            sum += GET_SZ((uint8_t*)Graph[i].neighbors);
+            ++got;
+        }
+        return got ? sum / static_cast<double>(got) : 0.0;
+    }
+
+    float profiledQueryDist(id_t id, T* query_data) {
+        auto& slot = foregroundProfileSlot();
+        if (!slot.active) return getQueryDist(id, query_data);
+        unsigned long long c0 = __rdtsc();
+        float dist = getQueryDist(id, query_data);
+        slot.dist_cycles += __rdtsc() - c0;
+        return dist;
+    }
+
+    template<class Rep, class Period>
+    void RecordNodeLockWait(const std::chrono::duration<Rep, Period>& elapsed) {
+        uint64_t ns = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
+        auto& slot = foregroundProfileSlot();
+        if (slot.active) slot.lock_ns += ns;
+        size_t bucket = 0;
+        for(uint64_t value = ns; value > 1 && bucket + 1 < node_lock_wait_hist.size(); value >>= 1) ++bucket;
+        node_lock_wait_hist[bucket].fetch_add(1, std::memory_order_relaxed);
+        lifetime_node_lock_wait_hist[bucket].fetch_add(1, std::memory_order_relaxed);
+        node_lock_wait_samples.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    double GetNodeLockWaitP99Us(bool reset = false) {
+        std::array<uint64_t, 64> counts{};
+        uint64_t total = 0;
+        for(size_t i = 0; i < counts.size(); ++i) {
+            counts[i] = reset ? node_lock_wait_hist[i].exchange(0, std::memory_order_relaxed)
+                              : node_lock_wait_hist[i].load(std::memory_order_relaxed);
+            total += counts[i];
+        }
+        if(reset) node_lock_wait_samples.store(0, std::memory_order_relaxed);
+        if(total == 0) return 0.0;
+        uint64_t target = (total * 99 + 99) / 100, cumulative = 0;
+        for(size_t i = 0; i < counts.size(); ++i) {
+            cumulative += counts[i];
+            if(cumulative >= target) {
+                uint64_t upper_ns = i + 1 < counts.size() ? (uint64_t{1} << (i + 1)) : (uint64_t{1} << 63);
+                return static_cast<double>(upper_ns) / 1000.0;
+            }
+        }
+        return static_cast<double>(uint64_t{1} << 63) / 1000.0;
+    }
+
+    double GetLifetimeNodeLockWaitPercentileUs(unsigned percentile) const {
+        std::array<uint64_t, 64> counts{};
+        uint64_t total = 0;
+        for(size_t i = 0; i < counts.size(); ++i) {
+            counts[i] = lifetime_node_lock_wait_hist[i].load(std::memory_order_relaxed);
+            total += counts[i];
+        }
+        if(total == 0) return 0.0;
+        percentile = std::max(1u, std::min(100u, percentile));
+        uint64_t target = (total * percentile + 99) / 100, cumulative = 0;
+        for(size_t i = 0; i < counts.size(); ++i) {
+            cumulative += counts[i];
+            if(cumulative >= target) {
+                uint64_t upper_ns = i + 1 < counts.size() ? (uint64_t{1} << (i + 1)) : (uint64_t{1} << 63);
+                return static_cast<double>(upper_ns) / 1000.0;
+            }
+        }
+        return static_cast<double>(uint64_t{1} << 63) / 1000.0;
+    }
+
+    double GetLifetimeNodeLockWaitP95Us() const { return GetLifetimeNodeLockWaitPercentileUs(95); }
+    double GetLifetimeNodeLockWaitP99Us() const { return GetLifetimeNodeLockWaitPercentileUs(99); }
+
+    void ResetNodeLockWaitHistograms() {
+        for(auto& bucket : node_lock_wait_hist) bucket.store(0, std::memory_order_relaxed);
+        for(auto& bucket : lifetime_node_lock_wait_hist) bucket.store(0, std::memory_order_relaxed);
+        node_lock_wait_samples.store(0, std::memory_order_relaxed);
+    }
+
+    size_t GetLazyDeleteBacklog() {
+        std::shared_lock<std::shared_mutex> lock(lazy_delete_lock);
+        return lazy_delete_heap.size();
+    }
+
+    size_t GetLiveCount() const { return live_count.load(std::memory_order_relaxed); }
+    size_t GetRetiredObjectBacklog() const {
+        return retired_object_backlog.load(std::memory_order_relaxed);
+    }
+    size_t GetMaxRetiredObjectBacklog() const {
+        return max_retired_object_backlog.load(std::memory_order_relaxed);
+    }
+
+    size_t GetMaxLazyDeleteBacklog() const { return max_lazy_delete_backlog.load(std::memory_order_relaxed); }
+    size_t GetMaxPendingNodeBacklog() const { return max_pending_node_backlog.load(std::memory_order_relaxed); }
+
+    struct GraphValidationResult {
+        size_t invalid_adjacency_references = 0;
+        size_t degree_bound_violations = 0;
+        size_t scanned_vertices = 0;
+        size_t scanned_edges = 0;
+    };
+
+    // Run only after worker threads have joined and StopLazyDelete(true) has
+    // drained reclamation.  At that point references to tombstoned vertices are
+    // dangling just like out-of-range IDs and must fail the safety gate.
+    GraphValidationResult ValidateGraph(size_t allocated_id_upper_bound) {
+        GraphValidationResult result;
+        size_t upper = std::min({allocated_id_upper_bound, max_elements, Graph.size()});
+        for(size_t i = 0; i < upper; ++i) {
+            if(is_deleted(static_cast<id_t>(i))) continue;
+            std::shared_lock<std::shared_mutex> lock(node_locks[i]);
+            auto* neighbors = Graph[i].get_neighbors();
+            if(neighbors == nullptr) { ++result.invalid_adjacency_references; continue; }
+            size_t total = GET_SZ((uint8_t*)neighbors);
+            size_t ngfix = GET_NGFIX_SZ((uint8_t*)neighbors);
+            size_t capacity = GET_CAPACITY((uint8_t*)neighbors);
+            size_t ngfix_capacity = GET_NGFIX_CAPACITY((uint8_t*)neighbors);
+            size_t base = total >= ngfix ? total - ngfix : total;
+            if(total > capacity || ngfix > ngfix_capacity || base > M0 || ngfix > MEX)
+                ++result.degree_bound_violations;
+            auto [outs, sz, st] = getNeighbors(static_cast<id_t>(i));
+            for(size_t j = st; j < st + sz; ++j) {
+                ++result.scanned_edges;
+                if(outs[j] >= allocated_id_upper_bound || outs[j] >= max_elements
+                   || is_deleted(outs[j]))
+                    ++result.invalid_adjacency_references;
+            }
+            ++result.scanned_vertices;
+        }
+        return result;
+    }
     
     // Load hardness predictor model
     bool loadHardnessPredictor(const std::string& model_path, size_t max_trees = 200) {
@@ -2707,4 +3217,3 @@ public:
 };
 
 } // namespace ours
-

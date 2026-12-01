@@ -25,6 +25,7 @@
 #include "../utils/lightgbm_predictor.h"
 #include "../metric/l2.h"
 #include "../metric/ip.h"
+#include <functional>
 
 using namespace ngfixlib;
 
@@ -267,6 +268,10 @@ private:
 
 public:
     std::vector<ngfixlib::node> Graph;
+    // Optional measurement hook. Called immediately before an insertion path
+    // may mutate a node's adjacency. Consumers must still compare before/after
+    // contents: a hook invocation is not itself evidence of a changed node.
+    std::function<void(id_t)> before_adjacency_mutation_hook;
     char* vecdata;
     ngfixlib::Space<T>* space;
     ngfixlib::Space<T>* query_space; // used when q_bits != b_bits
@@ -750,6 +755,7 @@ public:
         
         { // add edge (cur_id, neighbor_id)
             std::unique_lock <std::shared_mutex> lock(node_locks[cur_id]);
+            if(before_adjacency_mutation_hook) before_adjacency_mutation_hook(cur_id);
             Graph[cur_id].replace_base_graph_neighbors(neighbors);
         }
 
@@ -766,6 +772,7 @@ public:
             }
             std::unique_lock <std::shared_mutex> lock(node_locks[neighbor_id]);
             auto [ids, sz, st] = getBaseGraphNeighbors(neighbor_id);
+            if(before_adjacency_mutation_hook) before_adjacency_mutation_hook(neighbor_id);
             if(sz < M0) {
                 Graph[neighbor_id].add_base_graph_neighbors(cur_id);
             } else {
@@ -817,6 +824,7 @@ public:
         // acts as a bridge: searches reaching cur_id can still discover these nodes.
         if (!evicted_for_cur.empty()) {
             std::unique_lock<std::shared_mutex> lock(node_locks[cur_id]);
+            if(before_adjacency_mutation_hook) before_adjacency_mutation_hook(cur_id);
             for (id_t eid : evicted_for_cur) {
                 if (eid < max_elements && eid != cur_id) {
                     Graph[cur_id].add_ngfix_neighbors(eid, (uint16_t)32, MEX);
@@ -1048,6 +1056,7 @@ public:
             try {
                 std::unique_lock<std::shared_mutex> lock_v(node_locks[v]);
                 auto [outs, sz, st] = getNeighbors(v);
+                if(before_adjacency_mutation_hook) before_adjacency_mutation_hook(v);
 
                 uint8_t ngfix_sz_v = GET_NGFIX_SZ((uint8_t*)outs);
                 uint8_t ngfix_cap_v = GET_NGFIX_CAPACITY((uint8_t*)outs);
@@ -1096,6 +1105,7 @@ public:
         // Step 4: Delete the node itself
         {
             std::unique_lock<std::shared_mutex> lock(node_locks[id]);
+            if(before_adjacency_mutation_hook) before_adjacency_mutation_hook(id);
             Graph[id].delete_node();
         }
 
@@ -1669,6 +1679,7 @@ public:
             for (int attempt = 0; attempt < 3; ++attempt) {
                 std::unique_lock<std::shared_mutex> lock(node_locks[u], std::try_to_lock);
                 if (lock.owns_lock()) {
+                    if(before_adjacency_mutation_hook) before_adjacency_mutation_hook(u);
                     // Lazy cleanup: remove stale edges to deleted nodes while we hold the lock
                     if (lazy_delete_enabled.load(std::memory_order_relaxed)) {
                         auto [outs, sz, st] = getNeighbors(u);
@@ -2679,5 +2690,3 @@ public:
 };
 
 } // namespace ours
-
-

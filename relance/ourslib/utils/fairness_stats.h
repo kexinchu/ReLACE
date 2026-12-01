@@ -10,6 +10,7 @@
 #include <numeric>
 #include <sstream>
 #include <string>
+#include <time.h>
 #include <unordered_map>
 #include <vector>
 
@@ -74,17 +75,24 @@ private:
 class BusyTimer {
 public:
     explicit BusyTimer(std::atomic<uint64_t>& sink_ns)
-        : sink_ns_(sink_ns), start_(std::chrono::steady_clock::now()) {}
+        : sink_ns_(sink_ns), start_ns_(threadCpuNs()) {}
 
     ~BusyTimer() {
-        auto end = std::chrono::steady_clock::now();
-        auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(end - start_).count();
-        sink_ns_.fetch_add(static_cast<uint64_t>(ns), std::memory_order_relaxed);
+        uint64_t end_ns = threadCpuNs();
+        if (start_ns_ != 0 && end_ns >= start_ns_)
+            sink_ns_.fetch_add(end_ns - start_ns_, std::memory_order_relaxed);
     }
 
 private:
+    static uint64_t threadCpuNs() {
+        timespec ts{};
+        if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return 0;
+        return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL
+             + static_cast<uint64_t>(ts.tv_nsec);
+    }
+
     std::atomic<uint64_t>& sink_ns_;
-    std::chrono::steady_clock::time_point start_;
+    uint64_t start_ns_;
 };
 
 inline std::unordered_map<std::string, std::string> parseArgs(int argc, char* argv[]) {

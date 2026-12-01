@@ -1,11 +1,11 @@
 /**
  * NGFix Online Rebuild Test v2
  *
- * Uses pre-computed updated GT (from compute_updated_gt) instead of AKNN GT.
+ * Uses the explicitly supplied GT instead of generating approximate AKNN GT.
  * Queries are assigned SEQUENTIALLY: minute m -> queries [m*60000, (m+1)*60000).
  *
  * Flow:
- *   Phase 0: Bulk insert 2M vectors (9:1 insert:delete ratio)
+ *   Phase 0: Optional bulk insert (disabled by the exact-GT frontier runner)
  *   Phase 1 (min 0 ~ rebuild_start): Normal search/insert/delete
  *   Phase 2 (rebuild): NGFix repair
  *   Phase 3 (mode 2 only): Batch process accumulated insert/delete
@@ -21,12 +21,14 @@
 #include <chrono>
 #include <random>
 #include <iomanip>
+#include <sstream>
 #include <unordered_set>
 #include <unordered_map>
 #include <mutex>
 #include <queue>
 #include <numeric>
 #include <algorithm>
+#include <cmath>
 
 using namespace ngfixlib;
 
@@ -45,7 +47,10 @@ int g_seed = 42;
 double g_search_qps_total = 1000.0;
 double g_insert_qps_total = 126.0;
 double g_delete_qps_total = 14.0;
+size_t g_foreground_threads = 8;
 std::chrono::steady_clock::time_point g_run_start_time;
+std::chrono::steady_clock::time_point g_measurement_end_time;
+double g_measured_maintenance_seconds = 0.0;
 
 // Query schedule - sequential
 std::atomic<size_t> g_next_query_idx{0};
@@ -99,6 +104,7 @@ float CalculateRecall(const std::vector<std::pair<float, id_t>>& results,
 }
 
 size_t CountNGFixEdges(HNSW_NGFix<float>* index) {
+    fairness::BusyTimer maintenance_timer(index->maintenance_busy_ns);
     size_t total = 0;
     size_t n = index->n.load();
     for (size_t i = 0; i < n; ++i) {
@@ -113,15 +119,19 @@ void TestThread(HNSW_NGFix<float>* index,
                 float* train_query, int* updated_gt, size_t gt_dim,
                 float* additional_vectors,
                 size_t train_number, size_t add_number,
-                size_t vecdim, size_t k, size_t ef_search) {
+                size_t vecdim, size_t k, size_t ef_search,
+                size_t worker_id) {
 
-    thread_local std::mt19937 rng(std::hash<std::thread::id>{}(std::this_thread::get_id()));
+    std::seed_seq worker_seed{
+        static_cast<uint32_t>(g_seed),
+        static_cast<uint32_t>(worker_id),
+        static_cast<uint32_t>(0x4e474658u)};
+    std::mt19937 rng(worker_seed);
     std::uniform_int_distribution<size_t> vec_dist(0, add_number - 1);
 
-    const size_t num_threads = 8;
-    double search_interval_ms = 1000.0 / (g_search_qps_total / num_threads);
-    double insert_interval_ms = 1000.0 / (g_insert_qps_total / num_threads);
-    double delete_interval_ms = 1000.0 / (g_delete_qps_total / num_threads);
+    double search_interval_ms = 1000.0 / (g_search_qps_total / g_foreground_threads);
+    double insert_interval_ms = 1000.0 / (g_insert_qps_total / g_foreground_threads);
+    double delete_interval_ms = 1000.0 / (g_delete_qps_total / g_foreground_threads);
 
     auto now = std::chrono::steady_clock::now();
     auto last_search = now, last_insert = now, last_delete = now;
@@ -296,10 +306,10 @@ void RebuildThread(HNSW_NGFix<float>* index,
             int* gt = repair_gt + qi * repair_gt_dim;
             size_t gt_size = std::min((size_t)repair_gt_dim, (size_t)100);
 
-            index->NGFix(qdata, gt, std::min(gt_size, (size_t)100), std::min(gt_size, (size_t)100));
+            index->NGFix(qdata, gt, std::min(gt_size, (size_t)100), std::min(gt_size, (size_t)100), repair_gt_dim);
             if (gt_size >= 5)
                 index->RFix(qdata, gt, std::min(gt_size, (size_t)10), repair_efC);
-            index->NGFix(qdata, gt, std::min(gt_size, k), std::min(gt_size, k));
+            index->NGFix(qdata, gt, std::min(gt_size, k), std::min(gt_size, k), repair_gt_dim);
 
             size_t done = rebuild_queries_done.fetch_add(1) + 1;
             if (done % 100000 == 0)
@@ -335,7 +345,7 @@ void RebuildThread(HNSW_NGFix<float>* index,
                   << "s  Inserts=" << batch_inserts << "  Deletes=" << batch_deletes << std::endl;
 
         auto tb0 = std::chrono::steady_clock::now();
-        std::mt19937 batch_rng(77777);
+        std::mt19937 batch_rng(static_cast<uint32_t>(g_seed) ^ 77777u);
         std::uniform_int_distribution<size_t> vec_dist(0, add_number - 1);
 
         for (size_t i = 0; i < batch_inserts && !stop_test.load(); ++i) {
@@ -467,6 +477,8 @@ void StatisticsThread(HNSW_NGFix<float>* index,
             std::chrono::steady_clock::now() - test_start).count() / 60.0;
         if (elapsed >= total_test_min) {
             std::cout << "\n>>> Reached " << total_test_min << " min. Stopping." << std::endl;
+            g_measurement_end_time = std::chrono::steady_clock::now();
+            g_measured_maintenance_seconds = index->GetMaintenanceBusySeconds();
             stop_test.store(true);
         }
     }
@@ -512,12 +524,14 @@ int main(int argc, char* argv[]) {
     g_search_qps_total                = std::stod(get("search_qps", "1000"));
     g_insert_qps_total                = std::stod(get("insert_qps", "126"));
     g_delete_qps_total                = std::stod(get("delete_qps", "14"));
+    g_foreground_threads              = std::stoul(get("foreground_threads", "8"));
     std::string throttle_level        = get("throttle_level", "unthrottled");
     std::string repair_budget_label   = get("repair_batch_or_budget", std::to_string(repair_query_count));
 
     if (base_index_path.empty() || train_query_path.empty() ||
         updated_gt_path.empty() || additional_vector_path.empty() ||
-        repair_query_path.empty() || repair_gt_path.empty()) {
+        repair_query_path.empty() || repair_gt_path.empty() ||
+        g_foreground_threads == 0) {
         std::cerr << "Usage: " << argv[0] << "\n"
                   << "  --base_index_path PATH\n"
                   << "  --train_query_path PATH\n"
@@ -529,6 +543,7 @@ int main(int argc, char* argv[]) {
                   << "  [--rebuild_start_min 10] [--total_test_min 100]\n"
                   << "  [--pre_insert_count 2000000] [--repair_query_count 2000000]\n"
                   << "  [--max_search_queries 0] (0 = use all GT rows)\n"
+                  << "  [--foreground_threads 8]\n"
                   << "  [--num_rebuild_threads 4]\n";
         return 1;
     }
@@ -540,7 +555,9 @@ int main(int argc, char* argv[]) {
     std::cout << "Rebuild interval " << rebuild_start_min << " min, total " << total_test_min << " min" << std::endl;
     std::cout << "QPS: search=" << g_search_qps_total
               << " insert=" << g_insert_qps_total
-              << " delete=" << g_delete_qps_total << std::endl << std::endl;
+              << " delete=" << g_delete_qps_total
+              << ", foreground threads=" << g_foreground_threads
+              << std::endl << std::endl;
 
     // --- Load data ---
     // Load pre-computed updated GT first; long fairness runs wrap query ids, so
@@ -613,8 +630,11 @@ int main(int argc, char* argv[]) {
     base_index_size = index->n.load();
     next_insert_id_global.store(base_index_size);
 
-    size_t max_duration_min = total_test_min + 100;
-    size_t new_max = index->max_elements + pre_insert_count + (size_t)(max_duration_min * 60 * g_insert_qps_total) + 1000000;
+    size_t expected_online_inserts = static_cast<size_t>(
+        std::ceil(total_test_min * 60.0 * g_insert_qps_total));
+    size_t required_capacity = base_index_size + pre_insert_count
+                             + expected_online_inserts + 10000;
+    size_t new_max = std::max(index->max_elements, required_capacity);
     std::cout << "Resizing: " << index->max_elements << " -> " << new_max << std::endl;
     index->resize(new_max);
 
@@ -624,7 +644,7 @@ int main(int argc, char* argv[]) {
     std::cout << "\n=== Phase 0: Inserting " << pre_insert_count << " vectors ===" << std::endl;
     auto pre_start = std::chrono::steady_clock::now();
     size_t pre_insert_ok = 0, pre_delete_ok = 0;
-    std::mt19937 pre_rng(99999);
+    std::mt19937 pre_rng(static_cast<uint32_t>(g_seed) ^ 99999u);
     std::uniform_int_distribution<size_t> pre_vec_dist(0, add_number - 1);
     std::queue<id_t> pre_delete_queue;
 
@@ -675,18 +695,18 @@ int main(int argc, char* argv[]) {
     successful_inserts.store(0); failed_inserts.store(0);
     successful_deletes.store(0); failed_deletes.store(0);
     g_next_query_idx.store(0);
+    index->ResetMaintenanceBusySeconds();
 
     // --- Launch threads ---
     std::cout << "\n=== Starting test (Mode " << test_mode << ", "
               << total_test_min << " min) ===\n" << std::endl;
     g_run_start_time = std::chrono::steady_clock::now();
 
-    const size_t num_test_threads = 8;
     std::vector<std::thread> test_threads;
-    for (size_t i = 0; i < num_test_threads; ++i)
+    for (size_t i = 0; i < g_foreground_threads; ++i)
         test_threads.emplace_back(TestThread, index,
             train_query, updated_gt, gt_dim, additional_vectors,
-            train_number, add_number, vecdim, k, ef_search);
+            train_number, add_number, vecdim, k, ef_search, i);
 
     std::thread stats_thread(StatisticsThread, index, result_file, total_test_min);
 
@@ -710,9 +730,9 @@ int main(int argc, char* argv[]) {
     std::cout << "Results: " << result_file << std::endl;
     auto fairness_snapshot = g_fairness_query_stats.snapshot();
     double wall_seconds = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - g_run_start_time).count();
+        g_measurement_end_time - g_run_start_time).count();
     double goodput_qps = wall_seconds > 0.0 ? (double)fairness_snapshot.query_count / wall_seconds : 0.0;
-    double maintenance_budget = wall_seconds > 0.0 ? index->GetMaintenanceBusySeconds() / wall_seconds : 0.0;
+    double maintenance_budget = wall_seconds > 0.0 ? g_measured_maintenance_seconds / wall_seconds : 0.0;
     std::cout << "Fairness summary: queries=" << fairness_snapshot.query_count
               << " recall@K=" << fairness_snapshot.mean_recall
               << " avg=" << fairness_snapshot.avg_latency_ms
@@ -722,11 +742,24 @@ int main(int argc, char* argv[]) {
               << " goodput=" << goodput_qps
               << " budget=" << maintenance_budget << std::endl;
     if (!g_run_summary_file.empty()) {
+        std::ostringstream notes;
+        notes << "ngfix_online_rebuild_v2"
+              << ";foreground_threads=" << g_foreground_threads
+              << ";search_qps=" << g_search_qps_total
+              << ";insert_qps=" << g_insert_qps_total
+              << ";delete_qps=" << g_delete_qps_total
+              << ";gt_source=precomputed"
+              << ";gt_row_dim=" << gt_dim
+              << ";recall_k=" << std::min(k, gt_dim)
+              << ";maintenance_timer=thread_cpu"
+              << ";repair_workers=" << num_rebuild_threads
+              << ";repair_queries=" << actual_repair_count
+              << ";repair_efC=" << repair_efC;
         fairness::appendRunSummary(
             g_run_summary_file, g_dataset_name, "NGFix", g_config_id, g_seed,
             wall_seconds / 3600.0, fairness_snapshot, goodput_qps, maintenance_budget,
             std::to_string(rebuild_start_min), throttle_level, repair_budget_label,
-            "ngfix_online_rebuild_v2");
+            notes.str());
     }
 
     delete index;

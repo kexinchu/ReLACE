@@ -1,5 +1,14 @@
 # ReLACE
 
+**ReLACE: Continuous Graph Maintenance for Dynamic OOD Vector Search**
+
+- [Full paper, including appendices (20 pages)](paper/ReLACE_full.pdf)
+- [Standalone appendices (6 pages)](paper/ReLACE_appendix.pdf)
+- [PDF SHA-256 checksums](paper/SHA256SUMS)
+
+The full paper is the extended version for readers. The submission manuscript
+is maintained separately and follows the venue page limit.
+
 ReLACE is a runtime maintenance system for large-scale graph-based approximate
 nearest-neighbor search (ANNS) under out-of-distribution queries and dynamic
 updates. It keeps search quality stable by selectively repairing graph
@@ -15,8 +24,9 @@ not vendored.
 
 | Path | Contents |
 | --- | --- |
-| `relance-rfc/` | Current ReLACE implementation and runtime experiment targets. |
-| `relance/` | Older implementation snapshot kept for compatibility with existing scripts. |
+| `relance-rfc/` | Earlier runtime variant retained for existing experiments that explicitly use it. |
+| `relance/` | Current ReLACE runtime, repair candidate selection, and maintenance implementation. |
+| `paper/` | Full paper, standalone appendices, and PDF checksums. |
 | `NGFix/` | NGFix-derived implementation and test harnesses used for comparison. |
 | `baselines/` | Patches, added harness files, and reproduction notes for third-party baselines such as RoarGraph and DiskANN. |
 | `scripts/ngfix_fairness/` | Matched-recall and matched-maintenance-budget fairness experiment harness. |
@@ -30,8 +40,8 @@ not vendored.
 The code was developed on Linux with a recent C++ compiler and CMake. The main
 native build expects:
 
-- CMake 3.0 or newer
-- GCC or Clang with C++20 support
+- CMake 3.13 or newer
+- GCC with C++20 support (the current CMake flags are GCC-specific)
 - OpenMP
 - Python 3 for experiment orchestration and result aggregation
 
@@ -60,17 +70,35 @@ artifact bundle.
 
 ## Build
 
-Build the current ReLACE prototype from `relance-rfc/`:
+Run from the repository root:
 
 ```bash
-cd relance-rfc
-cmake -S . -B build
-cmake --build build -j
+bash scripts/build.sh
 ```
 
-The build uses the in-tree NGFix headers and libraries through relative include
-paths. Baselines that live in separate upstream repositories should be cloned
-outside this repository and patched as described in `baselines/README.md`.
+This builds the current ReLACE runtime in `relance/build/test/test_ours`,
+the NGFix periodic-repair baseline, the search-reuse benchmark, and two
+small correctness tests. It then runs the tests without downloading datasets.
+Set `JOBS=4` (the default) to control build parallelism.
+
+The equivalent current-runtime commands are:
+
+```bash
+cmake -S relance -B relance/build -DCMAKE_BUILD_TYPE=Release
+cmake --build relance/build --target test_ours test_repair_candidates -j 4
+./relance/build/test/test_repair_candidates
+./relance/build/test/test_ours --help
+```
+
+Both ReLACE variants use headers from the sibling `NGFix/` directory; retain
+that directory when building. See [native build instructions](docs/BUILD.md)
+for target mappings, optional benchmark targets, and the earlier `relance-rfc`
+variant. External baseline builds are described in `baselines/README.md`.
+
+The source/PDF update does not yet provide a complete reproduction package for
+every figure in the extended paper. Dataset/model acquisition and the mapping
+from current paper figures to experiment configurations and results are still
+being consolidated. Existing experiment scripts retain their recorded settings.
 
 ## Reproducing Key Experiments
 

@@ -2,6 +2,16 @@ add_executable(build_hnsw_ngfix   build_hnsw_ngfix.cc)
 add_executable(build_hnsw_ngfix_aknn   build_hnsw_ngfix_aknn.cc)
 add_executable(build_hnsw_ngfix_with_gt   build_hnsw_ngfix_with_gt.cc)
 add_executable(search_hnsw_ngfix   search_hnsw_ngfix.cc)
+add_executable(search_hnsw_ngfix_perquery   search_hnsw_ngfix_perquery.cc)
+add_executable(repair_ngfix_queries   repair_ngfix_queries.cc)
+add_executable(bench_repair_compute   bench_repair_compute.cc)
+add_executable(bench_ngfix_sequential   bench_ngfix_sequential.cc)
+add_executable(bench_search_repair_interfere   bench_search_repair_interfere.cc)
+add_executable(bench_edge_coverage   bench_edge_coverage.cc)
+add_executable(bench_knn_continue   bench_knn_continue.cc)
+add_executable(bench_knn_methods   bench_knn_methods.cc)
+add_executable(bench_knn_bitmap   bench_knn_bitmap.cc)
+add_executable(bench_knn_ood   bench_knn_ood.cc)
 add_executable(search_hnsw_ngfix_filtered   search_hnsw_ngfix_filtered.cc)
 add_executable(search_hnsw_ngfix_single   search_hnsw_ngfix_single.cc)
 add_executable(build_hnsw_bottom   build_hnsw_bottom.cc)
@@ -30,8 +40,22 @@ add_executable(build_hnsw_ngfix_rabitq   rabitq_opt/build_hnsw_ngfix_rabitq.cc)
 add_executable(search_hnsw_ngfix_rabitq   rabitq_opt/search_hnsw_ngfix_rabitq.cc)
 add_executable(extract_subset_bin   tools/extract_subset_bin.cc)
 add_executable(stat_additional_edges   stat_additional_edges.cc)
-add_executable(test_static_search   test_static_search.cc)
-add_executable(test_ngfix_online_rebuild   test_ngfix_online_rebuild.cc)
 add_executable(test_ngfix_online_rebuild_v2   test_ngfix_online_rebuild_v2.cc)
-add_executable(test_build_insert_repair_search   test_build_insert_repair_search.cc)
-add_executable(test_build_insert_rebuild   test_build_insert_rebuild.cc)
+
+# Some legacy experiment sources are intentionally omitted from the public
+# artifact.  Keep their targets available in private/full checkouts without
+# making the supported targets impossible to configure here.
+foreach(optional_source
+    test_static_search.cc
+    test_ngfix_online_rebuild.cc
+    test_build_insert_repair_search.cc
+    test_build_insert_rebuild.cc)
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${optional_source}")
+    get_filename_component(optional_target "${optional_source}" NAME_WE)
+    add_executable("${optional_target}" "${optional_source}")
+  endif()
+endforeach()
+
+add_executable(bench_search_reuse bench_search_reuse.cc)
+add_executable(test_search_reuse test_search_reuse.cc)
+target_compile_options(test_search_reuse PRIVATE -UNDEBUG)

@@ -13,3 +13,5 @@ add_executable(test_runtime_update_end2end_ngfix   test_runtime_update_end2end_n
 add_executable(test_build_ngfix_recall            test_build_ngfix_recall.cc ${SSD_SRC})
 add_executable(test_predict_recall   test_predict_recall.cc ${LGB_SRC} ${SSD_SRC})
 add_executable(test_static_search   test_static_search.cc ${SSD_SRC})
+add_executable(test_repair_candidates test_repair_candidates.cc)
+target_compile_options(test_repair_candidates PRIVATE -UNDEBUG)

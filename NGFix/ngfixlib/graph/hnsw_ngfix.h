@@ -1,7 +1,11 @@
 #pragma once
 
+#include <algorithm>
+#include <chrono>
 #include <memory>
 #include <atomic>
+#include <limits>
+#include <queue>
 #include <shared_mutex>
 #include <bitset>
 #include <unordered_set>
@@ -57,6 +61,7 @@ public:
     std::shared_mutex delete_lock;
     std::unordered_set<id_t> delete_ids;
     std::atomic<uint64_t> maintenance_busy_ns{0};
+    std::atomic<uint64_t> rfix_expand_count{0};
 
     size_t size_per_element = 0;
 
@@ -189,7 +194,9 @@ public:
         }
         
         auto new_vecdata = new char[size_per_element*new_max_elements];
-        memcpy(new_vecdata, vecdata, size_per_element*max_elements);        
+        memcpy(new_vecdata, vecdata, size_per_element*max_elements);
+        memset(new_vecdata + size_per_element*max_elements, 0,
+               size_per_element*(new_max_elements - max_elements));
         delete []vecdata;
         vecdata = new_vecdata;
 
@@ -233,6 +240,7 @@ public:
     }
 
     void SetData(id_t u, T* data) {
+        __atomic_store_n(vecdata + u*size_per_element, static_cast<char>(false), __ATOMIC_RELEASE);
         memcpy(getData(u), data, sizeof(T)*dim);
     }
 
@@ -374,15 +382,14 @@ public:
     }
 
     void set_deleted(id_t id) {
-        (vecdata + id*size_per_element)[0] = true;
+        __atomic_store_n(vecdata + id*size_per_element, static_cast<char>(true), __ATOMIC_RELEASE);
     }
     bool is_deleted(id_t id) {
-        return (vecdata + id*size_per_element)[0];
+        return __atomic_load_n(vecdata + id*size_per_element, __ATOMIC_ACQUIRE) != 0;
     }
 
     // You can replace the data corresponding to the deleted ID with a new vector and re-insert it after calling DeleteAllFlagNodesByNGFix.
     void DeleteAllFlagPointsByNGFix(size_t efC_delete = 500, size_t Threads = 32) {
-        fairness::BusyTimer maintenance_timer(maintenance_busy_ns);
         std::unordered_set<id_t> ids;
         {
             std::unique_lock <std::shared_mutex> lock(delete_lock);
@@ -413,8 +420,11 @@ public:
 
         // Then, collect incoming neighbors (nodes that point to deleted nodes)
         // Scan all nodes once to find incoming edges
-        #pragma omp parallel for schedule(dynamic) num_threads(Threads)
-        for(int i = 0; i < n; ++i) {
+        #pragma omp parallel num_threads(Threads)
+        {
+          fairness::BusyTimer maintenance_timer(maintenance_busy_ns);
+          #pragma omp for schedule(dynamic)
+          for(int i = 0; i < n; ++i) {
             if(ids.find(i) != ids.end()) continue; // Skip deleted nodes
 
             // Lock needed: concurrent insert/search may access this node
@@ -432,13 +442,17 @@ public:
                     }
                 }
             }
+          }
         }
 
         // Step 2: Delete corresponding edges
         // Lock needed: concurrent search reads neighbor lists via shared_lock,
         // so we must hold unique_lock when modifying neighbor arrays.
-        #pragma omp parallel for schedule(dynamic) num_threads(Threads)
-        for(int i = 0; i < n; ++i) {
+        #pragma omp parallel num_threads(Threads)
+        {
+          fairness::BusyTimer maintenance_timer(maintenance_busy_ns);
+          #pragma omp for schedule(dynamic)
+          for(int i = 0; i < n; ++i) {
             std::unique_lock <std::shared_mutex> lock_i(node_locks[i]);
             if(ids.find(i) != ids.end()) {
                 Graph[i].delete_node();
@@ -466,6 +480,7 @@ public:
                 Graph[i].replace_ngfix_neighbors(new_neighbors);
                 Graph[i].replace_base_graph_neighbors(new_neighbors2);
             }
+          }
         }
 
         // Step 3: Use collected neighbors as GT for NGFix repair
@@ -698,12 +713,15 @@ public:
         return new_edges;
     }
 
-    void NGFix(T* query, int* gt, size_t Nq = 100, size_t Kh = 100) {
+    void NGFix(T* query, int* gt, size_t Nq = 100, size_t Kh = 100, size_t gt_len = 0) {
         fairness::BusyTimer maintenance_timer(maintenance_busy_ns);
         if(Nq > MAX_Nq) {
             throw std::runtime_error("Error: Nq >= MAX_Nq.");
         }
-        auto H = CalculateHardness(gt, Nq, Kh, std::min(MAX_S, 2*Nq));
+        // S = 2*Nq reads past the row when the stored ground truth is only top-Nq.
+        size_t S = std::min(MAX_S, 2 * Nq);
+        if (gt_len > 0) S = std::min(S, gt_len);
+        auto H = CalculateHardness(gt, Nq, Kh, S);
         std::bitset<MAX_Nq> f[Nq];
         for(int i = 0; i < Nq; ++i){
             for(int j = 0; j < Nq; ++j){
@@ -788,6 +806,7 @@ public:
         float d1 = result[0].first;
         float d2 = getQueryDist(gt[Nq - 1], query);
         if(d1 > d2) { // can not reach NG_{Nq,q}
+            rfix_expand_count.fetch_add(1, std::memory_order_relaxed);
             auto res = searchCloserPoints(query, efC, ANN, ndc);
             
             id_t u = ANN;
@@ -859,8 +878,15 @@ public:
         delete []centroid;
     }
 
+    size_t mex() const { return MEX; }
+
     double GetMaintenanceBusySeconds() const {
         return (double)maintenance_busy_ns.load(std::memory_order_relaxed) / 1e9;
+    }
+
+
+    void ResetMaintenanceBusySeconds() {
+        maintenance_busy_ns.store(0, std::memory_order_relaxed);
     }
 
     // only used for construction (query_data.bits == base_data.bits)
@@ -941,6 +967,55 @@ public:
     std::vector<std::pair<float, id_t> > searchKnn(T* query_data, size_t k, size_t ef, size_t& ndc) {
         size_t dummy_max_size = 0;
         return searchKnnWithMetrics(query_data, k, ef, ndc, dummy_max_size);
+    }
+
+    // Same beam as searchKnn. Returns whether the scan reads at least one
+    // directed edge listed in the CSR (off[u], off[u+1]) -> dest[...].
+    bool searchScansAddedEdge(T* query_data, size_t k, size_t ef, size_t csr_n,
+                              const uint32_t* off, const uint32_t* dest) {
+        size_t hop_limit = std::numeric_limits<int>::max();
+        size_t hop = 0;
+        if (ef < k) {
+            hop_limit = ef;
+            ef = k;
+        }
+        Search_QuadHeap q0(ef, visited_list_pool_);
+        auto q = &q0;
+        if (entry_point >= max_elements || entry_point >= node_locks.size()) {
+            return false;
+        }
+        float dist = getQueryDist(entry_point, query_data);
+        q->push(entry_point, dist, is_deleted(entry_point));
+        q->set_visited(entry_point);
+        while (!q->is_empty()) {
+            if (hop > hop_limit) break;
+            std::pair<float, id_t> current_node_pair = q->get_next_id();
+            id_t current_node_id = current_node_pair.second;
+            float candidate_dist = -current_node_pair.first;
+            if (candidate_dist > q->get_dist_bound()) break;
+            hop += 1;
+            if (current_node_id >= max_elements || current_node_id >= node_locks.size()) break;
+            std::shared_lock<std::shared_mutex> lock(node_locks[current_node_id]);
+            auto [outs, sz, st] = getNeighbors(current_node_id);
+            const uint32_t b = current_node_id < csr_n ? off[current_node_id] : 0;
+            const uint32_t e = current_node_id < csr_n ? off[current_node_id + 1] : 0;
+            for (int i = st; i < st + sz; ++i) {
+                id_t candidate_id = outs[i];
+                if (candidate_id >= max_elements) continue;
+                if (b != e && std::binary_search(dest + b, dest + e, static_cast<uint32_t>(candidate_id))) {
+                    q->releaseVisitedList();
+                    return true;
+                }
+                if (i < st + sz - 1) q->prefetch_visited_list(outs[i + 1]);
+                if (!q->is_visited(candidate_id)) {
+                    q->set_visited(candidate_id);
+                    float d = getQueryDist(candidate_id, query_data);
+                    q->push(candidate_id, d, is_deleted(candidate_id));
+                }
+            }
+        }
+        q->releaseVisitedList();
+        return false;
     }
     
     // Enhanced version that also returns max_candidate_set_size
@@ -1340,6 +1415,512 @@ public:
         
         q->releaseVisitedList();
         return std::make_tuple(res, ndc, metrics);
+    }
+
+    // Continue an HNSW beam from an existing top-k seed until that top-k set
+    // matches `target`, or until `ef_max`. Rejected candidates stay queued so
+    // raising ef resumes the same traversal instead of restarting it.
+    struct SeedContinueResult {
+        std::vector<id_t> topk;
+        size_t ndc = 0;
+        size_t final_ef = 0;
+        size_t overlap = 0;
+        bool matched = false;
+        double timed_us = 0;
+    };
+
+    SeedContinueResult searchFromSeedsUntilMatch(
+        T* query_data,
+        const std::vector<std::pair<float, id_t>>& seeds,
+        const std::vector<id_t>& target,
+        size_t ef_start,
+        size_t ef_step,
+        size_t ef_max) {
+        SeedContinueResult out;
+        const size_t k = target.size();
+        if (k == 0 || seeds.empty()) return out;
+        if (ef_step == 0) ef_step = 1;
+        size_t beam_limit = std::max(ef_start, k);
+        if (beam_limit > ef_max) beam_limit = ef_max;
+        const float inf = std::numeric_limits<float>::max();
+
+        VisitedList* vl = visited_list_pool_->getFreeVisitedList();
+        vl_type* visited_array = vl->mass;
+        vl_type visited_tag = vl->curV;
+
+        struct SeenNode {
+            float dist;
+            id_t id;
+            bool expanded;
+            bool deleted;
+        };
+        std::vector<SeenNode> nodes;
+        nodes.reserve(4096);
+        using Cand = std::pair<float, uint32_t>;
+        std::priority_queue<Cand, std::vector<Cand>, std::greater<Cand>> ready;
+        std::priority_queue<Cand, std::vector<Cand>, std::greater<Cand>> later;
+        std::priority_queue<float> beam_worst;
+        std::priority_queue<float, std::vector<float>, std::greater<float>> beam_next;
+        std::priority_queue<std::pair<float, id_t>> topk_worst;
+        std::unordered_set<id_t> topk_ids;
+        std::unordered_set<id_t> target_set(target.begin(), target.end());
+        size_t overlap = 0;
+        float bound = inf;
+
+        auto refresh_bound = [&]() {
+            bound = (beam_worst.size() < beam_limit) ? inf : beam_worst.top();
+        };
+        auto promote_later = [&]() {
+            while (!later.empty() && later.top().first <= bound) {
+                ready.push(later.top());
+                later.pop();
+            }
+        };
+        auto consider_result = [&](float dist, id_t id) {
+            if (beam_worst.size() < beam_limit) {
+                beam_worst.push(dist);
+            } else if (dist < beam_worst.top()) {
+                beam_next.push(beam_worst.top());
+                beam_worst.pop();
+                beam_worst.push(dist);
+            } else {
+                beam_next.push(dist);
+            }
+            refresh_bound();
+            if (topk_worst.size() < k) {
+                topk_worst.push({dist, id});
+                topk_ids.insert(id);
+                if (target_set.count(id)) overlap += 1;
+            } else if (dist < topk_worst.top().first) {
+                auto old = topk_worst.top();
+                topk_worst.pop();
+                topk_ids.erase(old.second);
+                if (target_set.count(old.second)) overlap -= 1;
+                topk_worst.push({dist, id});
+                topk_ids.insert(id);
+                if (target_set.count(id)) overlap += 1;
+            }
+        };
+        auto add_seen = [&](float dist, id_t id, bool deleted) {
+            uint32_t idx = static_cast<uint32_t>(nodes.size());
+            nodes.push_back({dist, id, false, deleted});
+            if (!deleted) consider_result(dist, id);
+            if (dist <= bound) ready.push({dist, idx});
+            else later.push({dist, idx});
+        };
+
+        for (auto [dist, id] : seeds) {
+            if (id >= max_elements || visited_array[id] == visited_tag) continue;
+            visited_array[id] = visited_tag;
+            add_seen(dist, id, is_deleted(id));
+        }
+
+        auto publish = [&]() {
+            std::vector<std::pair<float, id_t>> ranked;
+            auto heap = topk_worst;
+            while (!heap.empty()) {
+                ranked.push_back(heap.top());
+                heap.pop();
+            }
+            std::sort(ranked.begin(), ranked.end());
+            out.topk.clear();
+            out.topk.reserve(ranked.size());
+            for (auto [dist, id] : ranked) out.topk.push_back(id);
+            out.overlap = overlap;
+            out.matched = (out.topk.size() == k && overlap == k);
+            out.final_ef = beam_limit;
+        };
+
+        while (true) {
+            while (!ready.empty()) {
+                Cand cur = ready.top();
+                ready.pop();
+                uint32_t idx = cur.second;
+                if (nodes[idx].expanded) continue;
+                if (cur.first > bound) {
+                    later.push(cur);
+                    break;
+                }
+                nodes[idx].expanded = true;
+                id_t node_id = nodes[idx].id;
+                if (node_id >= max_elements || node_id >= node_locks.size()) continue;
+                std::shared_lock<std::shared_mutex> lock(node_locks[node_id]);
+                auto [outs, sz, st] = getNeighbors(node_id);
+                for (int i = st; i < st + sz; ++i) {
+                    id_t candidate_id = outs[i];
+                    if (candidate_id >= max_elements) continue;
+                    if (i + 1 < st + sz) {
+                        _mm_prefetch(reinterpret_cast<char*>(visited_array + outs[i + 1]), _MM_HINT_T0);
+                    }
+                    if (visited_array[candidate_id] == visited_tag) continue;
+                    visited_array[candidate_id] = visited_tag;
+                    float dist = getQueryDist(candidate_id, query_data);
+                    out.ndc += 1;
+                    add_seen(dist, candidate_id, is_deleted(candidate_id));
+                }
+            }
+            publish();
+            if (out.matched || beam_limit >= ef_max || (ready.empty() && later.empty())) break;
+            size_t next_limit = std::min(ef_max, beam_limit + ef_step);
+            if (next_limit == beam_limit) break;
+            beam_limit = next_limit;
+            while (beam_worst.size() < beam_limit && !beam_next.empty()) {
+                beam_worst.push(beam_next.top());
+                beam_next.pop();
+            }
+            refresh_bound();
+            promote_later();
+            if (ready.empty() && later.empty()) break;
+        }
+        visited_list_pool_->releaseVisitedList(vl);
+        return out;
+    }
+
+    // Same admission and expansion rules as searchKnn, but the beam can start
+    // from known neighbors and ef can grow after the current beam converges.
+    // init_mode 0 pushes every seed into both the result beam and the candidate
+    // queue. init_mode 1 keeps every seed in the result beam and expands only
+    // the closest one.
+    SeedContinueResult searchFromSeedsQuad(
+        T* query_data,
+        const std::vector<std::pair<float, id_t>>& seeds,
+        const std::vector<id_t>& target,
+        size_t ef_start,
+        size_t ef_step,
+        size_t ef_max,
+        int init_mode) {
+        SeedContinueResult out;
+        const size_t k = target.size();
+        if (k == 0 || seeds.empty()) return out;
+        if (ef_step == 0) ef_step = 1;
+        size_t ef = std::max(ef_start, k);
+        if (ef > ef_max) ef = ef_max;
+
+        Search_QuadHeap q(static_cast<uint32_t>(ef), visited_list_pool_);
+        std::vector<std::pair<float, id_t>> rejected;
+        bool has_paused = false;
+        float paused_dist = 0;
+        id_t paused_id = 0;
+        std::unordered_set<id_t> target_set(target.begin(), target.end());
+
+        auto admit = [&](id_t id, float dist, bool deleted) {
+            bool take = q.top_candidates.sz < q.L || dist < q.get_dist_bound();
+            if (take) q.push(id, dist, deleted);
+            else rejected.emplace_back(dist, id);
+        };
+
+        for (size_t s = 0; s < seeds.size(); ++s) {
+            id_t id = seeds[s].second;
+            float dist = seeds[s].first;
+            if (id >= max_elements || q.is_visited(id)) continue;
+            q.set_visited(id);
+            bool deleted = is_deleted(id);
+            if (init_mode == 1) {
+                if (!deleted) q.top_candidates.push({dist, id});
+                if (s == 0) q.candidate_set.push({-dist, id});
+                while (q.top_candidates.sz > q.L) q.top_candidates.pop();
+            } else {
+                admit(id, dist, deleted);
+            }
+        }
+
+        auto matched_now = [&]() {
+            if (q.top_candidates.sz < k) return false;
+            std::vector<std::pair<float, id_t>> ranked;
+            ranked.reserve(q.top_candidates.sz);
+            for (size_t i = 0; i < q.top_candidates.sz; ++i) ranked.push_back(q.top_candidates.data[i]);
+            std::partial_sort(ranked.begin(), ranked.begin() + static_cast<long>(k), ranked.end());
+            size_t overlap = 0;
+            out.topk.clear();
+            out.topk.reserve(k);
+            for (size_t i = 0; i < k; ++i) {
+                out.topk.push_back(ranked[i].second);
+                if (target_set.count(ranked[i].second)) overlap += 1;
+            }
+            out.overlap = overlap;
+            out.final_ef = ef;
+            out.matched = overlap == k;
+            return out.matched;
+        };
+
+        while (true) {
+            while (!q.is_empty()) {
+                auto cur = q.get_next_id();
+                float dist = -cur.first;
+                id_t node_id = cur.second;
+                if (q.top_candidates.sz > 0 && dist > q.get_dist_bound()) {
+                    has_paused = true;
+                    paused_dist = dist;
+                    paused_id = node_id;
+                    break;
+                }
+                if (node_id >= max_elements || node_id >= node_locks.size()) continue;
+                std::shared_lock<std::shared_mutex> lock(node_locks[node_id]);
+                auto [outs, sz, st] = getNeighbors(node_id);
+                for (int i = st; i < st + sz; ++i) {
+                    id_t candidate_id = outs[i];
+                    if (candidate_id >= max_elements) continue;
+                    if (i + 1 < st + sz) q.prefetch_visited_list(outs[i + 1]);
+                    if (q.is_visited(candidate_id)) continue;
+                    q.set_visited(candidate_id);
+                    float cand_dist = getQueryDist(candidate_id, query_data);
+                    out.ndc += 1;
+                    admit(candidate_id, cand_dist, is_deleted(candidate_id));
+                }
+            }
+            if (matched_now() || ef >= ef_max) break;
+            if (!has_paused && q.is_empty() && rejected.empty()) break;
+            size_t next_ef = std::min(ef_max, ef + ef_step);
+            if (next_ef == ef) break;
+            ef = next_ef;
+            q.L = static_cast<uint32_t>(ef);
+            if (has_paused) {
+                q.candidate_set.push({-paused_dist, paused_id});
+                has_paused = false;
+            }
+            std::vector<std::pair<float, id_t>> still;
+            still.reserve(rejected.size());
+            for (auto [dist, id] : rejected) {
+                bool take = q.top_candidates.sz < q.L || dist < q.get_dist_bound();
+                if (take) q.push(id, dist, is_deleted(id));
+                else still.emplace_back(dist, id);
+            }
+            rejected.swap(still);
+        }
+        if (out.topk.empty()) matched_now();
+        q.releaseVisitedList();
+        return out;
+    }
+
+    // Untimed ef_free search, then a timed continuation on the same visited
+    // state and queues until the closest k ids match `target`.
+    SeedContinueResult searchResumeUntilTarget(
+        T* query_data, size_t k, size_t ef_free, size_t ef_full,
+        const std::vector<id_t>& target) {
+        SeedContinueResult out;
+        if (k == 0 || target.size() < k || ef_free < k || ef_full < ef_free) return out;
+        Search_QuadHeap q(static_cast<uint32_t>(ef_free), visited_list_pool_);
+        std::vector<id_t> target_sorted(target.begin(), target.begin() + static_cast<long>(k));
+        std::sort(target_sorted.begin(), target_sorted.end());
+
+        struct Slot { float dist; id_t id; bool hit; };
+        std::vector<Slot> heap;
+        heap.reserve(k);
+        size_t overlap = 0;
+        auto in_target = [&](id_t id) {
+            return std::binary_search(target_sorted.begin(), target_sorted.end(), id);
+        };
+        auto heap_up = [&](size_t i) {
+            while (i > 0) {
+                size_t parent = (i - 1) / 2;
+                if (!(heap[parent].dist < heap[i].dist)) break;
+                std::swap(heap[parent], heap[i]);
+                i = parent;
+            }
+        };
+        auto heap_down = [&](size_t i) {
+            while (true) {
+                size_t left = i * 2 + 1;
+                if (left >= heap.size()) break;
+                size_t right = left + 1;
+                size_t best = (right < heap.size() && heap[left].dist < heap[right].dist) ? right : left;
+                if (!(heap[i].dist < heap[best].dist)) break;
+                std::swap(heap[i], heap[best]);
+                i = best;
+            }
+        };
+        auto consider = [&](float dist, id_t id) {
+            if (heap.size() == k && !(dist < heap[0].dist)) return;
+            bool hit = in_target(id);
+            if (heap.size() < k) {
+                heap.push_back({dist, id, hit});
+                heap_up(heap.size() - 1);
+                if (hit) overlap += 1;
+                return;
+            }
+            if (heap[0].hit) overlap -= 1;
+            heap[0] = {dist, id, hit};
+            heap_down(0);
+            if (hit) overlap += 1;
+        };
+        std::vector<std::pair<float, id_t>> rejected;
+        auto admit = [&](id_t id, float dist, bool deleted) {
+            bool take = q.top_candidates.sz < q.L || dist < q.get_dist_bound();
+            if (take) {
+                q.push(id, dist, deleted);
+                if (!deleted) consider(dist, id);
+            } else if (!deleted) {
+                rejected.emplace_back(dist, id);
+            }
+        };
+
+        id_t ep = static_cast<id_t>(entry_point);
+        q.set_visited(ep);
+        admit(ep, getQueryDist(ep, query_data), is_deleted(ep));
+
+        auto expand_pass = [&](bool count_ndc) {
+            bool has_paused = false;
+            float paused_dist = 0;
+            id_t paused_id = 0;
+            while (!q.is_empty() && overlap < k) {
+                auto cur = q.get_next_id();
+                float dist = -cur.first;
+                id_t node_id = cur.second;
+                if (q.top_candidates.sz > 0 && dist > q.get_dist_bound()) {
+                    has_paused = true;
+                    paused_dist = dist;
+                    paused_id = node_id;
+                    break;
+                }
+                if (node_id >= max_elements || node_id >= node_locks.size()) continue;
+                std::shared_lock<std::shared_mutex> lock(node_locks[node_id]);
+                auto [outs, sz, st] = getNeighbors(node_id);
+                for (int i = st; i < st + sz; ++i) {
+                    id_t candidate_id = outs[i];
+                    if (candidate_id >= max_elements) continue;
+                    if (i + 1 < st + sz) q.prefetch_visited_list(outs[i + 1]);
+                    if (q.is_visited(candidate_id)) continue;
+                    q.set_visited(candidate_id);
+                    float cand_dist = getQueryDist(candidate_id, query_data);
+                    if (count_ndc) out.ndc += 1;
+                    admit(candidate_id, cand_dist, is_deleted(candidate_id));
+                    if (overlap == k) break;
+                }
+            }
+            if (has_paused) q.candidate_set.push({-paused_dist, paused_id});
+        };
+
+        expand_pass(false);
+        auto t0 = std::chrono::steady_clock::now();
+        if (overlap < k) {
+            q.L = static_cast<uint32_t>(ef_full);
+            std::vector<std::pair<float, id_t>> still;
+            for (auto [dist, id] : rejected) {
+                bool take = q.top_candidates.sz < q.L || dist < q.get_dist_bound();
+                if (take) {
+                    q.push(id, dist, false);
+                    consider(dist, id);
+                } else {
+                    still.emplace_back(dist, id);
+                }
+            }
+            rejected.swap(still);
+            expand_pass(true);
+        }
+        auto t1 = std::chrono::steady_clock::now();
+        out.timed_us = std::chrono::duration<double, std::micro>(t1 - t0).count();
+        out.overlap = overlap;
+        out.matched = overlap == k && heap.size() == k;
+        out.final_ef = q.L;
+        q.releaseVisitedList();
+        return out;
+    }
+
+    std::pair<float, id_t> EntrySeed(T* query_data) {
+        return {getQueryDist(static_cast<id_t>(entry_point), query_data), static_cast<id_t>(entry_point)};
+    }
+
+    // searchKnn loop at a fixed ef. Stops as soon as the closest k ids seen so
+    // far are exactly `target`. Empty seeds start from the index entry point.
+    SeedContinueResult searchUntilTarget(
+        T* query_data, size_t k, size_t ef,
+        const std::vector<std::pair<float, id_t>>& seeds,
+        const std::vector<id_t>& target) {
+        SeedContinueResult out;
+        if (k == 0 || target.size() < k || ef < k) return out;
+        Search_QuadHeap q(static_cast<uint32_t>(ef), visited_list_pool_);
+        std::vector<id_t> target_sorted(target.begin(), target.begin() + static_cast<long>(k));
+        std::sort(target_sorted.begin(), target_sorted.end());
+        struct Slot { float dist; id_t id; bool hit; };
+        std::vector<Slot> heap;
+        heap.reserve(k);
+        size_t overlap = 0;
+        auto in_target = [&](id_t id) {
+            return std::binary_search(target_sorted.begin(), target_sorted.end(), id);
+        };
+        auto heap_up = [&](size_t i) {
+            while (i > 0) {
+                size_t parent = (i - 1) / 2;
+                if (heap[parent].dist >= heap[i].dist) break;
+                std::swap(heap[parent], heap[i]);
+                i = parent;
+            }
+        };
+        auto heap_down = [&](size_t i) {
+            while (true) {
+                size_t left = 2 * i + 1;
+                if (left >= heap.size()) break;
+                size_t right = left + 1;
+                size_t best = (right < heap.size() && heap[right].dist > heap[left].dist) ? right : left;
+                if (heap[i].dist >= heap[best].dist) break;
+                std::swap(heap[i], heap[best]);
+                i = best;
+            }
+        };
+        auto consider = [&](float dist, id_t id) {
+            if (heap.size() == k && dist >= heap[0].dist) return;
+            bool hit = in_target(id);
+            if (heap.size() < k) {
+                heap.push_back({dist, id, hit});
+                heap_up(heap.size() - 1);
+                if (hit) overlap += 1;
+                return;
+            }
+            if (heap[0].hit) overlap -= 1;
+            heap[0] = {dist, id, hit};
+            heap_down(0);
+            if (hit) overlap += 1;
+        };
+        auto seed_one = [&](id_t id, float dist) {
+            if (id >= max_elements || q.is_visited(id)) return;
+            q.set_visited(id);
+            bool deleted = is_deleted(id);
+            q.push(id, dist, deleted);
+            if (!deleted) consider(dist, id);
+        };
+
+        if (seeds.empty()) {
+            id_t ep = static_cast<id_t>(entry_point);
+            seed_one(ep, getQueryDist(ep, query_data));
+        } else {
+            for (auto [dist, id] : seeds) seed_one(id, dist);
+        }
+
+        while (!q.is_empty() && overlap < k) {
+            auto cur = q.get_next_id();
+            float dist = -cur.first;
+            id_t node_id = cur.second;
+            if (q.top_candidates.sz > 0 && dist > q.get_dist_bound()) break;
+            if (node_id >= max_elements || node_id >= node_locks.size()) continue;
+            std::shared_lock<std::shared_mutex> lock(node_locks[node_id]);
+            auto [outs, sz, st] = getNeighbors(node_id);
+            for (int i = st; i < st + sz; ++i) {
+                id_t candidate_id = outs[i];
+                if (candidate_id >= max_elements) continue;
+                if (i + 1 < st + sz) q.prefetch_visited_list(outs[i + 1]);
+                if (q.is_visited(candidate_id)) continue;
+                q.set_visited(candidate_id);
+                float cand_dist = getQueryDist(candidate_id, query_data);
+                out.ndc += 1;
+                bool deleted = is_deleted(candidate_id);
+                bool admit = q.top_candidates.sz < q.L || cand_dist < q.get_dist_bound();
+                q.push(candidate_id, cand_dist, deleted);
+                if (!deleted && admit) consider(cand_dist, candidate_id);
+                if (overlap == k) break;
+            }
+        }
+        out.overlap = overlap;
+        out.matched = overlap == k && heap.size() == k;
+        out.final_ef = ef;
+        if (out.matched) {
+            std::vector<std::pair<float, id_t>> ranked;
+            ranked.reserve(heap.size());
+            for (const auto& slot : heap) ranked.push_back({slot.dist, slot.id});
+            std::sort(ranked.begin(), ranked.end());
+            for (auto [dist, id] : ranked) out.topk.push_back(id);
+        }
+        q.releaseVisitedList();
+        return out;
     }
 
     // Test-friendly accessors

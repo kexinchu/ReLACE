@@ -22,6 +22,7 @@ int main(int argc, char* argv[]) {
             std::cout << "Usage: test_ours --base_index_path PATH --train_query_path PATH "
                       << "--train_gt_path PATH --additional_vector_path PATH [options]\n"
                       << "  --metric ip_float|l2_float  --result_dir DIR  --K 100  --duration_minutes N\n"
+                      << "  --repair_neighbor_source legacy|fresh|seed (ReLACE repair; default legacy)\n"
                       << "  --result_file NAME  --hardness_model_path PATH (optional, for hardness-based repair)\n";
             return 0;
         }

@@ -183,14 +183,14 @@ public:
         }
     }
 
-    void NGFix(float* query, int* gt, size_t Nq = 100, size_t Kh = 100) {
+    void NGFix(float* query, int* gt, size_t Nq = 100, size_t Kh = 100, size_t gt_len = 0) {
         uint8_t* query_code = new uint8_t[4*padded_dim + 12];
         if(metric == L2_RaBitQ) {
             getRaBitQCode_l2(query, query_code, q_bits);
         } else if(metric == IP_RaBitQ) {
             getRaBitQCode_ip(query, query_code, q_bits);
         }
-        hnsw_ngfix->NGFix(query_code, gt, Nq, Kh);
+        hnsw_ngfix->NGFix(query_code, gt, Nq, Kh, gt_len);
 
         delete[] query_code;
     }

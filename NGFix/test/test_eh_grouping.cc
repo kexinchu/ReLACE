@@ -327,12 +327,15 @@ int main(int argc, char* argv[]) {
         auto start_time = std::chrono::high_resolution_clock::now();
         
         size_t actual_M = std::min(Nq, (size_t)test_gt_dim);
+        // Hardness reads gt[0, S). The previous call passed S=2*Nq into a
+        // buffer of length actual_M and read off the end of the row.
+        size_t S_used = std::min(S, actual_M);
         int* gt_subset = new int[actual_M];
         for(size_t j = 0; j < actual_M; ++j) {
             gt_subset[j] = gt[j];
         }
         
-        auto H_original = hnsw_base->CalculateHardness(gt_subset, actual_M, Kh, S);
+        auto H_original = hnsw_base->CalculateHardness(gt_subset, actual_M, Kh, S_used);
         
         auto end_time = std::chrono::high_resolution_clock::now();
         auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end_time - start_time);
@@ -350,7 +353,7 @@ int main(int argc, char* argv[]) {
         
         auto H_grouped = CalculateHardnessGrouped(
             hnsw_base, query_data, gt_subset, actual_M, 
-            m, group_representatives, node_to_group, Kh, S);
+            m, group_representatives, node_to_group, Kh, S_used);
         
         end_time = std::chrono::high_resolution_clock::now();
         duration = std::chrono::duration_cast<std::chrono::microseconds>(end_time - start_time);

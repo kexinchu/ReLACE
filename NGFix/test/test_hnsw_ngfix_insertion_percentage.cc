@@ -13,6 +13,7 @@ int main(int argc, char* argv[])
     size_t efC = 500;
     size_t insert_st_id = 0;
     size_t insert_count = 0;
+    size_t vector_offset = 0;  // file row for id i is i - vector_offset
     float noise_scale = 0.0f;  // Random bias/noise scale
     std::unordered_map<std::string, std::string> paths;
     
@@ -32,6 +33,8 @@ int main(int argc, char* argv[])
             insert_st_id = std::stoull(argv[i + 1]);
         if (arg == "--insert_count")
             insert_count = std::stoull(argv[i + 1]);
+        if (arg == "--vector_offset")
+            vector_offset = std::stoull(argv[i + 1]);
         if (arg == "--noise_scale")
             noise_scale = std::stof(argv[i + 1]);
     }
@@ -47,6 +50,7 @@ int main(int argc, char* argv[])
     std::cout << "efC: " << efC << "\n";
     std::cout << "insert_st_id: " << insert_st_id << "\n";
     std::cout << "insert_count: " << insert_count << "\n";
+    std::cout << "vector_offset: " << vector_offset << "\n";
     std::cout << "noise_scale: " << noise_scale << "\n";
 
     size_t base_number = 0;
@@ -84,8 +88,15 @@ int main(int argc, char* argv[])
     std::mt19937 rng(rd());
     std::normal_distribution<float> noise_dist(0.0f, noise_scale);
     
-    // Insert vectors into base graph
-    size_t insert_end_id = std::min(insert_st_id + insert_count, base_number);
+    // vector_offset == 0 keeps the old layout: file row i is graph id i.
+    // A nonzero offset addresses a file that holds only the inserted slice.
+    size_t insert_end_id = insert_st_id + insert_count;
+    if (vector_offset == 0) {
+        insert_end_id = std::min(insert_end_id, base_number);
+    } else if (insert_count > base_number || vector_offset > insert_st_id ||
+               insert_end_id - vector_offset > base_number) {
+        throw std::runtime_error("insert slice does not fit in the vector file");
+    }
     std::cout << "Inserting vectors from ID " << insert_st_id << " to " << (insert_end_id - 1);
     if(noise_scale > 0.0f) {
         std::cout << " (with noise scale=" << noise_scale << ")";
@@ -101,16 +112,17 @@ int main(int argc, char* argv[])
         float* data_to_insert;
         std::vector<float> noisy_data;
         
+        size_t file_index = i - vector_offset;
         if(noise_scale > 0.0f) {
             // Add random bias/noise to the vector
             noisy_data.resize(vecdim);
             for(size_t d = 0; d < vecdim; ++d) {
-                noisy_data[d] = base_data[i*vecdim + d] + noise_dist(rng);
+                noisy_data[d] = base_data[file_index*vecdim + d] + noise_dist(rng);
             }
             data_to_insert = noisy_data.data();
         } else {
             // Use original data without noise
-            data_to_insert = base_data + i*vecdim;
+            data_to_insert = base_data + file_index*vecdim;
         }
         
         hnsw_ngfix->InsertPoint(i, efC, data_to_insert);
